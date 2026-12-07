@@ -1,0 +1,719 @@
+use crate::book::Book;
+use crate::search::{self, Limits};
+use cozy_chess::{Board, Color};
+use std::io::{self, BufRead, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+const SEARCH_STACK: usize = 64 * 1024 * 1024;
+
+// ---------------------------------------------------------------------------
+// Opt-in debug log: if a file named `aggro_debug.log` exists in the engine's
+// working directory, every line received (>>) and sent (<<) is appended to it.
+// ---------------------------------------------------------------------------
+static LOG: std::sync::Mutex<Option<std::fs::File>> = std::sync::Mutex::new(None);
+static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+fn init_log() {
+    START.get_or_init(std::time::Instant::now);
+    if std::path::Path::new("aggro_debug.log").exists() {
+        if let Ok(f) = std::fs::OpenOptions::new().append(true).open("aggro_debug.log") {
+            if let Ok(mut l) = LOG.lock() {
+                *l = Some(f);
+            }
+            log_line("==", "engine started");
+        }
+    }
+}
+
+fn log_line(dir: &str, s: &str) {
+    if let Ok(mut l) = LOG.lock() {
+        if let Some(f) = l.as_mut() {
+            let ms = START.get().map(|t| t.elapsed().as_millis()).unwrap_or(0);
+            let _ = writeln!(f, "{:>9} {} {}", ms, dir, s);
+        }
+    }
+}
+
+/// Write one line to the GUI (stdout) and to the debug log.
+pub fn out(s: &str) {
+    let stdout = io::stdout();
+    let mut h = stdout.lock();
+    let _ = writeln!(h, "{}", s);
+    let _ = h.flush();
+    drop(h);
+    log_line("<<", s);
+}
+
+pub fn uci_loop() {
+    let mut board = Board::default();
+    let mut book_path = String::from("ph-gambitbook.bin");
+    let mut book: Option<Book> = None; // loaded lazily so `uci` answers instantly
+    let own_book = true; // curated gambits always; Polyglot book used if BookPath exists
+    let move_overhead: u64 = 50; // ms reserved per move for GUI / network lag
+    let mut history_hashes = vec![board.hash()];
+    let mut prev_plies: usize = 0;
+
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let mut search_thread: Option<std::thread::JoinHandle<()>> = None;
+
+    init_log();
+    let stdin = io::stdin();
+    for line in stdin.lock().lines() {
+        let line = match line {
+            Ok(l) => l,
+            Err(_) => break,
+        };
+        log_line(">>", line.trim_end());
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        if tokens.is_empty() {
+            continue;
+        }
+
+        match tokens[0] {
+            "uci" => {
+                out!("id name AggroChess 4.7.0");
+                out!("id author Rinarto Gibson");
+                // Only a few knobs are exposed on purpose. Everything else (hash size,
+                // contempt, time safety margin) is fixed at tuned defaults.
+                out!(
+                    "option name Threads type spin default {} min 1 max 128",
+                    search::NUM_THREADS.load(Ordering::Relaxed)
+                );
+                out!("option name BookPath type string default ph-gambitbook.bin");
+                out!("uciok");
+            }
+            "isready" => {
+                out!("readyok");
+            }
+            "setoption" => {
+                // setoption name <name...> value <value...>
+                let name_pos = tokens.iter().position(|&t| t == "name");
+                let value_pos = tokens.iter().position(|&t| t == "value");
+                if let Some(np) = name_pos {
+                    let name_end = value_pos.unwrap_or(tokens.len());
+                    let name = tokens[np + 1..name_end].join(" ").to_lowercase();
+                    let value = value_pos.map(|vp| tokens[vp + 1..].join(" ")).unwrap_or_default();
+                    // Only Threads and BookPath are user settings. Everything else (swindle
+                    // mode, the tuning knobs) is fixed; the knobs answer only in a
+                    // development run (AGGRO_DEV set), for testing.
+                    let dev = std::env::var_os("AGGRO_DEV").is_some();
+                    let name = if dev || name == "threads" || name == "bookpath" { name } else { String::new() };
+                    match name.as_str() {
+                        "threads" => {
+                            if let Ok(t) = value.parse::<usize>() {
+                                search::NUM_THREADS.store(t.clamp(1, 128), Ordering::Relaxed);
+                            }
+                        }
+                        "bookpath" => {
+                            book_path = value.clone();
+                            book = None;
+                        }
+                        "swindle" => {
+                            search::SWINDLE.store(value.trim().eq_ignore_ascii_case("true"), Ordering::Relaxed);
+                        }
+                        // hidden tuning knobs (not advertised in "uci"; used for testing)
+                        "x_nnuescale" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                crate::nnue::OUT_SCALE.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_sacbonus" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::SACRIFICE_BONUS.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_aftersac" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::AFTER_SAC_BONUS.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_deadbishop" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::DEAD_BISHOP.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_quiettries" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::QUIET_TRIES.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_hangsacs" => {
+                            search::HANG_SACS.store(value.trim().eq_ignore_ascii_case("true"), Ordering::Relaxed);
+                        }
+                        "x_rootbelow" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::ROOT_FULL_BELOW.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_rootdraw" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::ROOT_DRAW_ESCAPE.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_stalebox" => {
+                            search::STALEMATE_BOX.store(value.trim().eq_ignore_ascii_case("true"), Ordering::Relaxed);
+                        }
+                        "x_rescue" => {
+                            search::RESCUE.store(value.trim().eq_ignore_ascii_case("true"), Ordering::Relaxed);
+                        }
+                        "x_rescuebelow" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::RESCUE_BELOW.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_rescuepct" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::RESCUE_PCT.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_rescuemax" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::RESCUE_MAX.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_stalescale" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                crate::eval::STALEMATE_BOX_SCALE.store(v.clamp(0, 64), Ordering::Relaxed);
+                            }
+                        }
+                        "x_rescuequick" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::RESCUE_QUICK_PCT.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_rescuedrop" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::RESCUE_DROP.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_resmax" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::ROOT_RESEARCH_MAX.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_winsac" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::WIN_SAC_AT.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_winsacfloor" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::WIN_SAC_FLOOR.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_winsacnow" => {
+                            search::WIN_SAC_NOW.store(value.trim() == "true" || value.trim() == "1", Ordering::Relaxed);
+                        }
+                        "x_nullverify" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::NULL_VERIFY.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_nullvdepth" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::NULL_VERIFY_DEPTH.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_zugz" => {
+                            search::ZUGZWANG_GUARD.store(value.trim().eq_ignore_ascii_case("true"), Ordering::Relaxed);
+                        }
+                        "x_sealed" => {
+                            search::SEALED.store(value.trim().eq_ignore_ascii_case("true"), Ordering::Relaxed);
+                        }
+                        "x_clamp" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                crate::eval::KING_CLAMP.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_chain" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::CHAIN_BONUS.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_chainmin" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::CHAIN_MIN.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_chainmoves" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::CHAIN_MOVES.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_sacfloor" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::SAC_FLOOR.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_aggression" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                crate::eval::AGGRESSION.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_contempt" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::CONTEMPT.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_sacattack" => {
+                            search::SAC_NEEDS_ATTACK.store(value.trim().eq_ignore_ascii_case("true"), Ordering::Relaxed);
+                        }
+                        "x_talsacs" => {
+                            search::TAL_SACS.store(value.trim().eq_ignore_ascii_case("true"), Ordering::Relaxed);
+                        }
+                        "x_fortress" => {
+                            search::FORTRESS.store(value.trim().eq_ignore_ascii_case("true"), Ordering::Relaxed);
+                        }
+                        "x_talbelow" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::TAL_MODE_BELOW.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_egblend" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::EG_BLEND.store(v.clamp(0, 100), Ordering::Relaxed);
+                            }
+                        }
+                        "x_eglmr" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::EG_LMR.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_drawesc" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::DRAW_ESCAPE.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_ocbnet" => {
+                            crate::nnue::OCB_NET_ON.store(value.trim().eq_ignore_ascii_case("true"), Ordering::Relaxed);
+                        }
+                        "x_disagree" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::DISAGREE_MARGIN.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_collapse" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::COLLAPSE_LOOK.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_ocb" => {
+                            search::OCB_SCALE.store(value.trim().eq_ignore_ascii_case("true"), Ordering::Relaxed);
+                        }
+                        "x_eglook" => {
+                            search::ENDGAME_LOOK.store(value.trim().eq_ignore_ascii_case("true"), Ordering::Relaxed);
+                        }
+                        "x_lookquiet" => {
+                            search::TAL_LOOK_QUIET.store(value.trim().eq_ignore_ascii_case("true"), Ordering::Relaxed);
+                        }
+                        "x_lookmin" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::TAL_LOOK_MIN_MS.store(v.max(0), Ordering::Relaxed);
+                            }
+                        }
+                        "x_deepms" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::DEEP_MIN_MS.store(v.max(0), Ordering::Relaxed);
+                            }
+                        }
+                        "x_looktt" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::LOOK_TT_MB.store(v.clamp(1, 1024), Ordering::Relaxed);
+                            }
+                        }
+                        "x_mateprobe" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::MATE_PROBE.store(v.max(0), Ordering::Relaxed);
+                            }
+                        }
+                        "x_mpdepth" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::MATE_PROBE_DEPTH.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_looktal" => {
+                            search::LOOK_TAL.store(value.trim().eq_ignore_ascii_case("true"), Ordering::Relaxed);
+                        }
+                        "x_mpshare" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::MATE_PROBE_SHARE.store(v.max(0), Ordering::Relaxed);
+                            }
+                        }
+                        "x_sacpvply" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::SAC_PV_PLY.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_prime" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::PRIME.store(v > 0, Ordering::Relaxed);
+                                search::PRIME_PCT.store(v.max(1), Ordering::Relaxed);
+                            }
+                        }
+                        "x_lookprime" => {
+                            search::LOOK_PRIME.store(value.trim().eq_ignore_ascii_case("true"), Ordering::Relaxed);
+                        }
+                        "x_lookpromising" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::TAL_LOOK_PCT_PROMISING.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_lookprimepct" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::LOOK_PRIME_PCT.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_mpdeficit" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::MATE_PROBE_DEFICIT.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_egwide" => {
+                            search::EG_BLEND_WIDE.store(value.trim().eq_ignore_ascii_case("true"), Ordering::Relaxed);
+                        }
+                        "x_netalways" => {
+                            search::NET_ALWAYS.store(value.trim().eq_ignore_ascii_case("true"), Ordering::Relaxed);
+                        }
+                        "x_zonelmr" => {
+                            search::ZONE_SAC_LMR.store(value.trim().eq_ignore_ascii_case("true"), Ordering::Relaxed);
+                        }
+                        "x_zoneorder" => {
+                            search::ZONE_SAC_ORDER.store(value.trim().eq_ignore_ascii_case("true"), Ordering::Relaxed);
+                        }
+                        "x_tallook" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::TAL_LOOK.store(v > 0, Ordering::Relaxed);
+                                search::TAL_LOOK_PCT.store(v.max(1), Ordering::Relaxed);
+                            }
+                        }
+                        "x_sacpv" => {
+                            search::SAC_PV.store(value.trim().eq_ignore_ascii_case("true"), Ordering::Relaxed);
+                        }
+                        "x_matenet" => {
+                            search::MATE_NET.store(value.trim().eq_ignore_ascii_case("true"), Ordering::Relaxed);
+                        }
+                        "x_sacfull" => {
+                            search::SAC_FULL_DEPTH.store(value.trim().eq_ignore_ascii_case("true"), Ordering::Relaxed);
+                        }
+                        "x_sacverify" => {
+                            search::SAC_VERIFY.store(value.trim().eq_ignore_ascii_case("true"), Ordering::Relaxed);
+                        }
+                        "x_sacunits" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::SAC_FULL_UNITS.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_pressure" => {
+                            search::SAC_PRESSURE.store(value.trim().eq_ignore_ascii_case("true"), Ordering::Relaxed);
+                        }
+                        "x_pstart" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::PRESSURE_START.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_pstep" => {
+                            if let Ok(v) = value.trim().parse::<i32>() {
+                                search::PRESSURE_STEP.store(v, Ordering::Relaxed);
+                            }
+                        }
+                        "x_nnue" => {
+                            search::USE_NNUE.store(value.trim().eq_ignore_ascii_case("true"), Ordering::Relaxed);
+                        }
+                        _ => {} // all other settings are fixed
+                    }
+                }
+            }
+            "ucinewgame" => {
+                stop_and_join(&stop_flag, &mut search_thread);
+                search::LAST_SCORE.store(0, Ordering::Relaxed);
+                    search::LAST_OBJ.store(0, Ordering::Relaxed);
+                prev_plies = 0;
+                board = Board::default();
+                history_hashes = vec![board.hash()];
+                search::clear_global_tt();
+            }
+            "position" => {
+                stop_and_join(&stop_flag, &mut search_thread);
+                history_hashes.clear();
+                let mut moves_index = None;
+                if tokens.len() >= 2 && tokens[1] == "startpos" {
+                    board = Board::default();
+                    if tokens.len() >= 3 && tokens[2] == "moves" {
+                        moves_index = Some(3);
+                    }
+                } else if tokens.len() >= 2 && tokens[1] == "fen" {
+                    let mut i = 2;
+                    let mut parts = Vec::new();
+                    while i < tokens.len() && tokens[i] != "moves" {
+                        parts.push(tokens[i]);
+                        i += 1;
+                    }
+                    match Board::from_fen(&parts.join(" "), false) {
+                        Ok(b) => board = b,
+                        Err(e) => out!("info string Error parsing FEN: {:?}", e),
+                    }
+                    if i < tokens.len() {
+                        moves_index = Some(i + 1);
+                    }
+                }
+                history_hashes.push(board.hash());
+                // material (White's view) before each move, and who moved, for sacrifice tracking
+                let mut mat_hist = vec![sac_material(&board)];
+                let mut movers = Vec::new();
+                // the square each move captured on (None: not a capture), to tell a trade from a sacrifice
+                let mut caps: Vec<Option<cozy_chess::Square>> = Vec::new();
+                if let Some(start) = moves_index {
+                    for &mv_str in &tokens[start.min(tokens.len())..] {
+                        match cozy_chess::util::parse_uci_move(&board, mv_str) {
+                            Ok(mv) if board.is_legal(mv) => {
+                                movers.push(board.side_to_move());
+                                let takes = board.color_on(mv.to) == Some(!board.side_to_move())
+                                    || (board.piece_on(mv.from) == Some(cozy_chess::Piece::Pawn) && mv.from.file() != mv.to.file());
+                                caps.push(if takes { Some(mv.to) } else { None });
+                                board.play_unchecked(mv);
+                                history_hashes.push(board.hash());
+                                mat_hist.push(sac_material(&board));
+                            }
+                            _ => {
+                                out!("info string Illegal move in position: {}", mv_str);
+                                break;
+                            }
+                        }
+                    }
+                }
+                let (sacs, last_sac) = count_sacrifices_ex(&mat_hist, &movers, &caps);
+                search::GAME_SACS[0].store(sacs[0], Ordering::Relaxed);
+                search::GAME_SACS[1].store(sacs[1], Ordering::Relaxed);
+                for side in 0..2 {
+                    // own moves since that side's latest sacrifice (1 = its previous move)
+                    let ago = if last_sac[side] < 0 { 1000 } else { ((movers.len() as i64 - last_sac[side]) + 1) / 2 };
+                    search::LAST_SAC_AGO[side].store(ago as i32, Ordering::Relaxed);
+                }
+                // a shorter game than last time means a new game: forget the old score
+                if movers.len() < prev_plies || movers.len() < 2 {
+                    search::LAST_SCORE.store(0, Ordering::Relaxed);
+                    search::LAST_OBJ.store(0, Ordering::Relaxed);
+                }
+                prev_plies = movers.len();
+            }
+            "go" => {
+                stop_and_join(&stop_flag, &mut search_thread);
+
+                let mut limits = Limits::default();
+                let mut wtime = None;
+                let mut btime = None;
+                let mut winc = 0u64;
+                let mut binc = 0u64;
+                let mut movestogo: Option<u64> = None;
+                let mut movetime = None;
+                let mut infinite = false;
+                let mut searchmoves: Vec<cozy_chess::Move> = Vec::new();
+                let mut i = 1;
+                while i < tokens.len() {
+                    let next = tokens.get(i + 1).copied().unwrap_or("");
+                    match tokens[i] {
+                        "infinite" => infinite = true,
+                        "depth" => {
+                            limits.depth = next.parse().ok();
+                            i += 1;
+                        }
+                        "nodes" => {
+                            limits.nodes = next.parse().ok();
+                            i += 1;
+                        }
+                        "movetime" => {
+                            movetime = next.parse::<u64>().ok();
+                            i += 1;
+                        }
+                        "wtime" => {
+                            wtime = next.parse::<i64>().ok().map(|v| v.max(0) as u64);
+                            i += 1;
+                        }
+                        "btime" => {
+                            btime = next.parse::<i64>().ok().map(|v| v.max(0) as u64);
+                            i += 1;
+                        }
+                        "winc" => {
+                            winc = next.parse().unwrap_or(0);
+                            i += 1;
+                        }
+                        "binc" => {
+                            binc = next.parse().unwrap_or(0);
+                            i += 1;
+                        }
+                        "movestogo" => {
+                            movestogo = next.parse().ok();
+                            i += 1;
+                        }
+                        "searchmoves" => {
+                            let mut f = Vec::new();
+                            while let Some(t) = tokens.get(i + 1) {
+                                match cozy_chess::util::parse_uci_move(&board, t) {
+                                    Ok(mv) if board.is_legal(mv) => {
+                                        f.push(mv);
+                                        i += 1;
+                                    }
+                                    _ => break,
+                                }
+                            }
+                            searchmoves = f;
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                *search::ROOT_FILTER.lock().unwrap() = searchmoves.clone();
+
+                // Opening book (only for normal timed games / plain "go")
+                if own_book && limits.depth.is_none() && limits.nodes.is_none() && !infinite && searchmoves.is_empty() {
+                    if book.is_none() {
+                        book = Some(Book::new(&book_path));
+                    }
+                    if let Some(bm) = book.as_ref().and_then(|b| b.get_move(&board)) {
+                        if let Ok(mv) = cozy_chess::util::parse_uci_move(&board, &bm) {
+                            if board.is_legal(mv) {
+                                out!("info string book move");
+                                out!("bestmove {}", cozy_chess::util::display_uci_move(&board, mv));
+                                let _ = io::stdout().flush();
+                                continue;
+                            }
+                        }
+                    }
+                }
+
+                if let Some(mt) = movetime {
+                    let t = Duration::from_millis(mt.saturating_sub(move_overhead).max(1));
+                    limits.soft = Some(t);
+                    limits.hard = Some(t);
+                    limits.asked = Some(Duration::from_millis(mt));
+                } else if !infinite {
+                    let (time, inc) = if board.side_to_move() == Color::White { (wtime, winc) } else { (btime, binc) };
+                    if let Some(time) = time {
+                        let avail = time.saturating_sub(move_overhead).max(1);
+                        let mtg = movestogo.unwrap_or(30).clamp(1, 50);
+                        let mut soft = avail / mtg + inc * 3 / 4;
+                        soft = soft.min(avail / 4);
+                        let hard = (soft * 4).min(avail / 2).max(soft);
+                        limits.soft = Some(Duration::from_millis(soft.max(1)));
+                        limits.hard = Some(Duration::from_millis(hard.max(1)));
+                    }
+                }
+
+                let search_board = board.clone();
+                let stop_clone = Arc::clone(&stop_flag);
+                let hist = history_hashes.clone();
+                stop_flag.store(false, Ordering::Relaxed);
+                search_thread = Some(
+                    std::thread::Builder::new()
+                        .stack_size(SEARCH_STACK)
+                        .spawn(move || {
+                            let (best, _) = search::search_position(&search_board, &hist, limits, Arc::clone(&stop_clone), true);
+                            // "go infinite" answers only after "stop", even when the search ends
+                            // early (a forced mate): GUIs take an early bestmove as the end of analysis
+                            if infinite {
+                                while !stop_clone.load(Ordering::Relaxed) {
+                                    std::thread::sleep(Duration::from_millis(5));
+                                }
+                            }
+                            match best {
+                                Some(mv) => out!("bestmove {}", cozy_chess::util::display_uci_move(&search_board, mv)),
+                                None => out!("bestmove 0000"),
+                            }
+                            let _ = io::stdout().flush();
+                        })
+                        .expect("failed to spawn search thread"),
+                );
+            }
+            "stop" => {
+                stop_and_join(&stop_flag, &mut search_thread);
+            }
+            "quit" => {
+                stop_and_join(&stop_flag, &mut search_thread);
+                search::flush_eval_dump();
+                break;
+            }
+            "d" => {
+                out!("{}", board);
+                out!("stalemate box: {:?}", crate::eval::stalemate_box_scale(&board));
+                out!("eval (side to move): {} (nnue {}, personality {}, classical {})", crate::nnue::evaluate_fresh(&board) + crate::eval::personality(&board), crate::nnue::evaluate_fresh(&board), crate::eval::personality(&board), crate::eval::evaluate(&board));
+            }
+            _ => {}
+        }
+        let _ = io::stdout().flush();
+    }
+}
+
+/// Material from White's point of view (pawn 100, knight 320, bishop 330, rook 500, queen 900).
+fn sac_material(board: &Board) -> i32 {
+    const VAL: [i32; 6] = [100, 320, 330, 500, 900, 0];
+    let mut s = 0;
+    for p in cozy_chess::Piece::ALL {
+        s += VAL[p as usize]
+            * (board.colored_pieces(cozy_chess::Color::White, p).len() as i32
+                - board.colored_pieces(cozy_chess::Color::Black, p).len() as i32);
+    }
+    s
+}
+
+/// Sacrifices made by each colour in a game.
+///
+/// A move is a sacrifice when, after the opponent's reply, the mover is at least 1.5 pawns
+/// down on the material he had before it: a piece, the exchange (a rook for a minor piece),
+/// two pawns; not a single pawn. One case is taken out: the reply was a capture and the
+/// mover's next move takes back on the same square and is within 1.5 pawns again. That is a
+/// trade the opponent started. Material won back any other way (a fork, a discovered attack,
+/// a mating net), however soon, leaves it a sacrifice.
+/// `mat_hist[k]` is the material before move `k`, `movers[k]` who made it, `caps[k]` the
+/// square it captured on.
+pub fn count_sacrifices(mat_hist: &[i32], movers: &[cozy_chess::Color], caps: &[Option<cozy_chess::Square>]) -> [i32; 2] {
+    count_sacrifices_ex(mat_hist, movers, caps).0
+}
+
+/// Is move `k` a sacrifice by `sign`'s side (see `count_sacrifices`)?
+fn is_sacrifice(mat_hist: &[i32], caps: &[Option<cozy_chess::Square>], k: usize, sign: i32) -> bool {
+    if k + 2 >= mat_hist.len() {
+        return false;
+    }
+    let before = mat_hist[k] * sign;
+    if mat_hist[k + 2] * sign > before - 150 {
+        return false;
+    }
+    let traded = k + 3 < mat_hist.len() && caps[k + 1].is_some() && caps[k + 2] == caps[k + 1] && mat_hist[k + 3] * sign > before - 150;
+    !traded
+}
+
+/// Sacrifices per side, and for each side the ply index of its latest sacrifice (-1: none).
+pub fn count_sacrifices_ex(mat_hist: &[i32], movers: &[cozy_chess::Color], caps: &[Option<cozy_chess::Square>]) -> ([i32; 2], [i64; 2]) {
+    let mut sacs = [0; 2];
+    let mut last = [-1i64; 2];
+    // each side on its own, so one side's sacrifice never hides the other's
+    for side in [cozy_chess::Color::White, cozy_chess::Color::Black] {
+        let sign = if side == cozy_chess::Color::White { 1 } else { -1 };
+        let mut k = 0;
+        while k < movers.len() {
+            if movers[k] == side && is_sacrifice(mat_hist, caps, k, sign) {
+                sacs[side as usize] += 1;
+                last[side as usize] = k as i64;
+                // a follow-up sacrifice on the mover's next move is part of the same
+                // sequence: it extends the chain (latest sacrifice) without a new count
+                if k + 2 < movers.len() && is_sacrifice(mat_hist, caps, k + 2, sign) {
+                    last[side as usize] = (k + 2) as i64;
+                }
+                k += 4;
+                continue;
+            }
+            k += 1;
+        }
+    }
+    (sacs, last)
+}
+
+fn stop_and_join(stop: &Arc<AtomicBool>, handle: &mut Option<std::thread::JoinHandle<()>>) {
+    if let Some(h) = handle.take() {
+        stop.store(true, Ordering::Relaxed);
+        let _ = h.join();
+    }
+    stop.store(false, Ordering::Relaxed);
+}
