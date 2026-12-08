@@ -4,9 +4,10 @@ Goal: fine-tune `aggro.nnue` on 200M self-play positions in six gated stages (10
 50M, 50M new positions). A stage is accepted only if it fails no test that v4.7.0 passes and
 solves no fewer puzzles than v4.7.0. Only AggroChess's own data is used.
 
-**Status: Stage 0 done; stopped before Stage 1.** The wall-time estimate for the full plan on
-this machine is about 7 days (see "Wall-time estimate"), over the 72-hour limit, so the run waits
-for a decision. `aggro.nnue` is unchanged (v4.7.0, sha256 `093029724bc4…8f1d8147843`).
+**Status: running the full plan.** Stage 0 found the plan would take about 7 days on this
+machine, over the 72-hour limit, and stopped to ask; the answer was to run all six stages here
+anyway, in a way that survives interruptions (see "How the run is organised"). The progress of
+every stage is in the generated part at the end of this file.
 
 ## Machine
 
@@ -180,6 +181,55 @@ each dumping to its own file, joined afterwards), `;0` appended, packed with `pa
 
 None of the gate rules, tests or `tools/epd_run.py` was changed.
 
-## Stages
+## How the run is organised
 
-Not started. Stage 1 waits for a decision on the time budget.
+The answer to Stage 0's question: run the full plan (200M positions, about 7 days) on this
+machine, without losing progress. Two things shape how:
+
+- **The container does not keep running on its own.** When the session went idle it was
+  reclaimed within a minute and its processes were killed; the disk came back intact (the
+  first self-match died after 31 games that way).
+- So everything runs under one resumable driver, `tools/retrain/pipeline.py run`. Every step
+  writes its result to disk and is skipped when the result is there, so a restart repeats at
+  most the step that was running:
+  - datagen: a few games; the cut-off record at the end of a file is dropped and the run goes
+    on with a fresh seed (each seed is logged);
+  - training: the run (at most about 15 minutes; it is deterministic, so the rerun gives the
+    same nets);
+  - EPD gates: one job (at most 6 minutes);
+  - the match: one batch of 25 openings (50 games, about 7 minutes).
+- A tracked background task keeps the session busy while the driver runs, and an hourly
+  check-in restarts the driver if a restart killed it anyway.
+- Each accepted stage is committed and pushed, together with this log. The data files (about
+  12 GB) cannot go to git; if the disk itself were lost, only the current stage's data would
+  have to be generated again, since the accepted nets are in git.
+
+Choices made where the plan left room (the same for the baseline and every candidate):
+
+- **Famous positions without the Polyglot book.** Every EPD run of the gates (studies too, which
+  the book does not reach) starts the engine in a directory without `ph-gambitbook.bin`, so F2
+  is decided by the search rather than a random book pick. The baseline was measured again that
+  way for the bar. `tools/epd_run.py` is unchanged.
+- **Penrose's fortress** keeps the baseline's verdict when all 8 runs score within ±50 cp (the
+  baseline: 0 in every run).
+- **The match** is played in batches of 25 openings, and the SPRT (computed as fastchess does:
+  logistic, pentanomial, the same formula, checked against fastchess's own output) is looked at
+  after each batch. Batches can be resumed; the result is the same test, looked at slightly less
+  often.
+- **A full gate that has already failed** on tests, studies, famous positions, scale or bench
+  does not play the 8-hour match; the log says so.
+- **The baseline self-match** is a 300-game calibration (setup, noise, both sides' sacrifice
+  rates). No gate needs a longer one: the match bar is relative to v4.7.0 in the candidate's own
+  games.
+- **Remedy 1** tries the earlier checkpoint with the lowest validation loss among those that
+  passed the quick gate (one candidate). Remedy 2 blends the parent with the checkpoint chosen
+  for the full gate; if no checkpoint passed the quick gate, it uses the one with the lowest
+  validation loss. Remedies 3 and 4 go through the quick gate and then the full gate like the
+  main run.
+
+<!-- auto:begin -->
+## Stage 0, after the go-ahead
+
+**Pipeline status** (2026-12-08 23:53 UTC): 2026-12-08 23:50:46Z stage 0: baseline EPD gate without the Polyglot book
+
+<!-- auto:end -->
