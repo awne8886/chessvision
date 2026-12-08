@@ -4,3 +4,4 @@
 /target-arm
 /data/
 /nets/
+__pycache__/
