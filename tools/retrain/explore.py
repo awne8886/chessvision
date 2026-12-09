@@ -310,6 +310,27 @@ def gate(tag, k):
     log(f"{name}: full gate {'PASS' if res['pass'] else 'FAIL: ' + '; '.join(res['reasons'])}")
 
 
+def infomatch():
+    """Information, not a gate: is a net trained on Stage 1's data stronger than v4.7.0? The
+    match settings of the full gate (10+0.1 s, 1 thread, own openings, both colours), at most 300
+    pairs, SPRT bounds as in the gate. The candidate's net is given through AGGRO_NET in a
+    wrapper, so the engine is not rebuilt and aggro.nnue is not touched."""
+    import match_batched
+    for tag, k in (("main", 4), ("x_both", 4)):
+        name = f"{tag}_e{k}"
+        d = os.path.join(X, f"info_{name}")
+        os.makedirs(d, exist_ok=True)
+        w = os.path.join(d, "cand.sh")
+        if not os.path.exists(w):
+            open(w, "w").write(f"#!/bin/sh\nAGGRO_NET={os.path.join(X, tag, f'cand.e{k}.nnue')} exec {P.ENG} \"$@\"\n")
+            os.chmod(w, 0o755)
+        log(f"information match {name} against v4.7.0 (at most 600 games)")
+        r = match_batched.run(w, os.path.join(d, "match"), 300, 25)
+        log(f"information match {name}: {r['W']}/{r['D']}/{r['L']} in {r['games']} games, Elo {r['elo']:+.1f} "
+            f"(95%: {r['elo_lo']:+.1f} to {r['elo_hi']:+.1f}), {r['decision']}; sacrifices {r['sac_rate']['cand']:.1f}% vs {r['sac_rate']['base']:.1f}%")
+    log("information matches done")
+
+
 def status():
     for tag, k, val, s in summary():
         q = P.jload(os.path.join(X, tag, f"qg_e{k}", "result.json"))
@@ -320,4 +341,4 @@ def status():
 
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
-    {"dense": dense, "run": run, "run2": run2, "run3": run3, "status": status, "gate": gate}[cmd](*sys.argv[2:])
+    {"dense": dense, "run": run, "run2": run2, "run3": run3, "infomatch": infomatch, "status": status, "gate": gate}[cmd](*sys.argv[2:])

@@ -275,7 +275,7 @@ Quick-gate positions "solved every time" by v4.7.0 (in every 30 s run of every n
 
 v4.7.0 against itself with the match settings, 300 games (150 pairs; a check of the setup and of the noise, not a gate: the SPRT bar of every candidate is relative to v4.7.0 in its own games, and a 3000-game self-match would cost about 8 hours): 144 / 19 / 137, Elo +8.1 ± 34.8, LLR 0.42. Pairs (LL, LD, WL+DD, WD, WW): [25, 9, 79, 8, 29]. Games with a sacrifice: 299 and 299 of 300 (99.7% and 99.7%). Unusual endings (time, crash, illegal): 0.
 
-**Pipeline status** (2026-12-09 18:21 UTC): 2026-12-09 18:20:43Z explore: x_both_e4: full gate FAIL: X1 4/8 (baseline 7/8)
+**Pipeline status** (2026-12-09 19:53 UTC): 2026-12-09 19:52:37Z explore: information match main_e4 against v4.7.0 (at most 600 games)
 
 ## Stage 1: 10,000,000 new positions
 
@@ -360,6 +360,22 @@ v4.7.0 against itself with the match settings, 300 games (150 pairs; a check of 
 | `x_both` e2 | lr 0.0001, 4 epochs, anchors x30 (trees), anchors x3 (dense trees) | 0.007408 | P1 ✗ d7d8q P4 ✓ X3 ✓ P6 ✓ F10 ✓ X1 ✗ c7d7 P2 ✓ · famous at 5 s 11/12 |  |
 | `x_both` e3 | lr 0.0001, 4 epochs, anchors x30 (trees), anchors x3 (dense trees) | 0.007352 | P1 ✓ P4 ✓ X3 ✓ P6 ✓ F10 ✗ d4c4 X1 ✗ c7d7 P2 ✓ · famous at 5 s 10/12 |  |
 | `x_both` e4 | lr 0.0001, 4 epochs, anchors x30 (trees), anchors x3 (dense trees) | 0.007341 | P1 ✓ P4 ✓ X3 ✓ P6 ✓ F10 ✓ X1 ✓ P2 ✓ · famous at 5 s 11/12 | pass |
+| `x_x1a` e1 | lr 0.0001, 4 epochs, anchors x30 (trees), anchors x3 (dense trees), anchors x1 (X1 trees) | 0.006151 | P1 ✗ d7d8q P4 ✓ X3 ✓ P6 ✓ F10 ✓ X1 ✗ c7d7 P2 ✓ X1b ✗ c7d7 · famous at 5 s 10/12 |  |
+| `x_x1a` e2 | lr 0.0001, 4 epochs, anchors x30 (trees), anchors x3 (dense trees), anchors x1 (X1 trees) | 0.006010 | P1 ✓ P4 ✗ e8d7 X3 ✗ h4b4 P6 ✓ F10 ✓ X1 ✓ P2 ✓ X1b ✓ · famous at 5 s 12/12 |  |
+| `x_x1a` e3 | lr 0.0001, 4 epochs, anchors x30 (trees), anchors x3 (dense trees), anchors x1 (X1 trees) | 0.005962 | P1 ✓ P4 ✗ e8d7 X3 ✓ P6 ✓ F10 ✓ X1 ✗ c7d7 P2 ✓ X1b ✗ c7d7 · famous at 5 s 11/12 |  |
+| `x_x1a` e4 | lr 0.0001, 4 epochs, anchors x30 (trees), anchors x3 (dense trees), anchors x1 (X1 trees) | 0.005954 | P1 ✗ d7d8q P4 ✗ e8d7 X3 ✗ h4b4 P6 ✗ d4c4 F10 ✗ d4c4 X1 ✓ P2 ✓ X1b ✓ · famous at 5 s 11/12 |  |
+| `x_x1b` e1 | lr 0.0001, 4 epochs, anchors x30 (trees), anchors x3 (dense trees), anchors x3 (X1 trees) | 0.006132 | P1 ✗ g4e3 P4 ✗ e8d7 X3 ✓ P6 ✗ d4c4 F10 ✓ X1 ✗ c7d7 P2 ✓ X1b ✗ c7d7 · famous at 5 s 12/12 |  |
+| `x_x1b` e2 | lr 0.0001, 4 epochs, anchors x30 (trees), anchors x3 (dense trees), anchors x3 (X1 trees) | 0.005993 | P1 ✓ P4 ✗ e8d7 X3 ✗ h4b4 P6 ✓ F10 ✓ X1 ✓ P2 ✓ X1b ✓ · famous at 5 s 11/12 |  |
+| `x_x1b` e3 | lr 0.0001, 4 epochs, anchors x30 (trees), anchors x3 (dense trees), anchors x3 (X1 trees) | 0.005951 | P1 ✓ P4 ✓ X3 ✓ P6 ✓ F10 ✓ X1 ✗ c7d7 P2 ✓ X1b ✗ c7d7 · famous at 5 s 11/12 |  |
+| `x_x1b` e4 | lr 0.0001, 4 epochs, anchors x30 (trees), anchors x3 (dense trees), anchors x3 (X1 trees) | 0.005942 | P1 ✓ P4 ✓ X3 ✗ h4b4 P6 ✓ F10 ✓ X1 ✗ c7d7 P2 ✓ X1b ✗ c7d7 · famous at 5 s 11/12 |  |
+| `x_x1c` e1 | lr 5e-05, 4 epochs, anchors x30 (trees), anchors x3 (dense trees), anchors x3 (X1 trees) | 0.006274 | P1 ✗ d7d8q P4 ✗ e8d7 X3 ✓ P6 ✓ F10 ✗ d4c4 X1 ✗ c7d7 P2 ✓ X1b ✓ · famous at 5 s 12/12 |  |
+| `x_x1c` e2 | lr 5e-05, 4 epochs, anchors x30 (trees), anchors x3 (dense trees), anchors x3 (X1 trees) | 0.006154 | P1 ✗ g4e3 P4 ✓ X3 ✓ P6 ✓ F10 ✓ X1 ✓ P2 ✗ a4a3 X1b ✓ · famous at 5 s 11/12 |  |
+| `x_x1c` e3 | lr 5e-05, 4 epochs, anchors x30 (trees), anchors x3 (dense trees), anchors x3 (X1 trees) | 0.006114 | P1 ✗ d7d8r P4 ✓ X3 ✓ P6 ✓ F10 ✗ d4c4 X1 ✗ c7d7 P2 ✓ X1b ✗ c7d7 · famous at 5 s 11/12 |  |
+| `x_x1c` e4 | lr 5e-05, 4 epochs, anchors x30 (trees), anchors x3 (dense trees), anchors x3 (X1 trees) | 0.006107 | P1 ✓ P4 ✓ X3 ✗ h4b4 P6 ✓ F10 ✓ X1 ✓ P2 ✗ a4a3 X1b ✗ c7d7 · famous at 5 s 12/12 |  |
+| `x_x1d` e1 | lr 0.0002, 4 epochs, anchors x30 (trees), anchors x3 (dense trees), anchors x3 (X1 trees) | 0.005971 | P1 ✓ P4 ✓ X3 ✓ P6 ✓ F10 ✓ X1 ✗ c7d7 P2 ✓ X1b ✓ · famous at 5 s 10/12 |  |
+| `x_x1d` e2 | lr 0.0002, 4 epochs, anchors x30 (trees), anchors x3 (dense trees), anchors x3 (X1 trees) | 0.005835 | P1 ✗ d7d8q P4 ✗ e8d7 X3 ✓ P6 ✓ F10 ✓ X1 ✓ P2 ✓ X1b ✓ · famous at 5 s 11/12 |  |
+| `x_x1d` e3 | lr 0.0002, 4 epochs, anchors x30 (trees), anchors x3 (dense trees), anchors x3 (X1 trees) | 0.005792 | P1 ✗ d7d8q P4 ✗ e8d7 X3 ✓ P6 ✓ F10 ✓ X1 ✗ c7d7 P2 ✓ X1b ✗ c7d7 · famous at 5 s 10/12 |  |
+| `x_x1d` e4 | lr 0.0002, 4 epochs, anchors x30 (trees), anchors x3 (dense trees), anchors x3 (X1 trees) | 0.005783 | P1 ✗ d7d8q P4 ✗ e8d7 X3 ✓ P6 ✓ F10 ✓ X1 ✗ c7d7 P2 ✓ X1b ✗ c7d7 · famous at 5 s 12/12 |  |
 | `main` e1 | the plan's main run (lr 0.0001) | 0.011117 | P1 ✓ P4 ✗ e8d7 X3 ✗ h4b4 P6 ✓ F10 ✓ | fail: missed P4, X3 |
 | `main` e2 | the plan's main run (lr 0.0001) | 0.010842 | P1 ✗ d7d8q P4 ✓ X3 ✗ h4b4 P6 ✓ F10 ✓ | fail: missed P1, X3 |
 | `main` e3 | the plan's main run (lr 0.0001) | 0.010746 | P1 ✓ P4 ✓ X3 ✗ h4b4 P6 ✓ F10 ✓ |  |
@@ -526,3 +542,54 @@ gate (full gates): v4.7.0 solved every one of them. So these are the nets, not t
 
 Time used: Stage 1's datagen 7.4 h (three segments: the driver was restarted once to load
 fixed gate code, and the container restarted once), the rest 1.8 h.
+
+## Outside the plan: what was tried, and what the gate measures
+
+Asked to try something else after Stage 1 stopped. The rules stay: AggroChess's own data
+only, fine-tuning from v4.7.0's net, tests and gate thresholds untouched, and every candidate
+through the official quick gate and full gate. The table of every variant is in Stage 1's
+generated section above (`tools/retrain/explore.py`).
+
+**What was tried.** 16 more training runs on Stage 1's 10M positions, 4 epochs each:
+learning rates down to 1e-5; v4.7.0's own puzzle search trees as anchors (held at v4.7.0's
+own evaluation), repeated up to 100 times; the same trees ten times denser (3.7M positions);
+and, for X1, its tree a hundred times denser (3.6M positions). Plus 10% and 5% blends. With
+the main run's epochs, 70 checkpoints. Each was screened once at 30 s on the positions that
+had been lost (P1, P4, X3, P6, F10; later also X1, P2 and the famous positions at 5 s).
+
+- A control first: v4.7.0's own net, loaded from its file the way every candidate is,
+  solved all five screen positions twice. The way candidates are run is sound.
+- Even the smallest steps lose studies: one epoch at learning rate 1e-5 loses P1 and P4; a
+  5% blend loses P1, P4 and X3. Which studies a net loses changes from one epoch to the next
+  with no trend. This is what the engine's authors found in v4.6 ("every such net moved one
+  or another of the other studies (they hang on small evaluation differences)",
+  `trainer/themes/README.md`).
+- 3 of the 70 checkpoints passed the screen and went to the official quick gate; 2 passed it
+  and went to the full gate; both failed it:
+  - `x_anc30` e1 (anchors x30, lr 1e-4, 1 epoch): studies 74 (v4.7.0 74), P1, P4, P6 8/8,
+    famous 12/12 at 30 s; failed on X1 5/8 (v4.7.0 7/8) and famous at 5 s 11/12 (12/12).
+  - `x_both` e4 (anchors x30 and the dense trees x3, lr 1e-4, 4 epochs): studies **76**
+    (v4.7.0 72), X3 8/8 (v4.7.0 1/8), famous 12/12 at 30 s and at 5 s; failed on X1 alone,
+    4/8 (v4.7.0 7/8).
+
+**What the gate measures on this machine.** v4.7.0 has now been measured five times (Stage
+0 and in each full gate, always the same binary, the same 3 processes, nothing else
+running). Its own results:
+
+| v4.7.0 measured in | P1 | P1b | P2 | P3 | P6 | P7 | P4 | X1 | X2 | X3 | X4 | Studies | Famous 30 s | Famous 5 s |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Stage 0 | 8 | 7 | 8 | 8 | 8 | 8 | 8 | 7 | 8 | 8 | 0 | 78 | 12 | 11 |
+| gate of `blend50` | 8 | 7 | 8 | 8 | 8 | 8 | 8 | 5 | 7 | 8 | 0 | 75 | 12 | 11 |
+| gate of `blend25` | 8 | 4 | 8 | 8 | 8 | 8 | 8 | 6 | 6 | 8 | 0 | 72 | 12 | 9 |
+| gate of `x_anc30` e1 | 8 | 7 | 8 | 8 | 8 | 8 | 8 | 7 | 7 | 5 | 0 | 74 | 12 | 12 |
+| gate of `x_both` e4 | 8 | 8 | 8 | 8 | 8 | 8 | 8 | 7 | 8 | 1 | 0 | 72 | 12 | 12 |
+
+Scored against each other with the full gate's rules (per position, total, famous at 30 s and
+5 s), **v4.7.0 passes against itself in 4 of the 20 pairings** — before tests and the match.
+X3 goes from 8/8 to 1/8, P1b from 8/8 to 4/8, famous at 5 s from 12 to 9, with no change at
+all. A net exactly as good as v4.7.0 would fail the full gate about four times in five, and a
+net that passes after many tries has mostly drawn a lucky measurement. So the screening was
+stopped after three rounds: going on would select on noise, not on quality.
+
+What would make the gate measure the net rather than the noise is a decision about the gate,
+which the rules leave to the user (see the summary to the user of 9 December).
