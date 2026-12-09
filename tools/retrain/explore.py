@@ -127,6 +127,10 @@ def passed(s):
 def run():
     dense()
     screen_epd()
+    # control: v4.7.0's own net, loaded from its file the way every candidate is (AGGRO_NET), twice
+    for k in (1, 2):
+        s = screen(PARENT, os.path.join(X, "x_control", f"scr_{k}"))
+        log(f"control: v4.7.0's net through AGGRO_NET, run {k}: " + " ".join(f"{p} {s[p]['st'].strip()} {s[p]['mv']}" for p in SCREEN))
     for name, lr, epochs, extra in [("main", None, None, None)] + VARIANTS:
         tag = f"x_{name}" if lr else name
         tr = P.train(1, tag, PARENT, lr, epochs, extra) if lr else P.jload(os.path.join(X, "main", "train.json"))
