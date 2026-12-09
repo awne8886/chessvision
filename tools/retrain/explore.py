@@ -11,6 +11,7 @@ pass the official quick gate and then the full gate, unchanged.
 
 usage: explore.py dense      dump denser puzzle trees (every 100th evaluated position)
        explore.py run        train and screen the variants, quick-gate the survivors
+       explore.py gate <tag> <epoch>   the official full gate for one checkpoint (0: a blend)
        explore.py status
 """
 import glob, json, os, re, subprocess, sys
@@ -157,6 +158,22 @@ def run():
     log("variants done")
 
 
+def gate(tag, k):
+    """The official full gate (pipeline.full_gate, unchanged) for one checkpoint of a variant; a
+    pass makes it Stage 1's accepted net, committed with the log (pipeline.accept)."""
+    k = int(k)
+    d = os.path.join(X, tag)
+    nnue = os.path.join(d, f"cand.e{k}.nnue") if k else os.path.join(d, "cand.nnue")
+    f32 = os.path.join(d, f"cand.e{k}.f32") if k else os.path.join(d, "cand.nnue.f32")
+    name = f"{tag}_e{k}" if k else tag
+    log(f"full gate for {name}")
+    res = P.full_gate(1, name, nnue, f32)
+    P.end_gate(res, PARENT)
+    if res["pass"]:
+        P.accept(1, res, nnue, f32)
+    log(f"{name}: full gate {'PASS' if res['pass'] else 'FAIL: ' + '; '.join(res['reasons'])}")
+
+
 def status():
     for tag, k, val, s in summary():
         q = P.jload(os.path.join(X, tag, f"qg_e{k}", "result.json"))
@@ -167,4 +184,4 @@ def status():
 
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
-    {"dense": dense, "run": run, "status": status}[cmd]()
+    {"dense": dense, "run": run, "status": status, "gate": gate}[cmd](*sys.argv[2:])

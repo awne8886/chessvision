@@ -133,6 +133,37 @@ def gate_section(n, res):
     return out
 
 
+def explore_section(n):
+    """The variants tried outside the plan (tools/retrain/explore.py), if any."""
+    sd = os.path.join(NETS, f"s{n}")
+    if not glob.glob(os.path.join(sd, "x_*")):
+        return []
+    import explore
+    out = ["**Outside the plan** (asked for after every remedy failed; `tools/retrain/explore.py`): more "
+           "candidates trained on the same data from v4.7.0's net, each first screened once at 30 s on the five "
+           "positions the plan's candidates lost (" + ", ".join(explore.SCREEN) + "); those that solve all five go "
+           "through the official quick gate, and those that pass it through the full gate, both unchanged.\n",
+           "| Candidate | How | Val loss | Screen (✗ = missed, with the move played) | Quick gate |", "|---|---|---|---|---|"]
+    how = {f"x_{v[0]}": f"lr {v[1]:g}, {v[2]} epochs" + ("".join(", " + x.split("@")[0].replace("anchor=1,rep=", "anchors x")
+                                                              + (" (dense trees)" if "trees100" in x else " (trees)") for x in v[3]))
+           for v in explore.VARIANTS}
+    how["main"] = "the plan's main run (lr 0.0001)"
+    how.update({f"x_{b[0]}": f"{b[3]:g} of `main` epoch {b[2]}, the rest v4.7.0" for b in explore.BLENDS})
+    for k in (1, 2):
+        s = jl(os.path.join(sd, "x_control", f"scr_{k}", "screen.json"))
+        if s:
+            out.append(f"| control {k} | v4.7.0's own net, loaded from its file like every candidate | | "
+                       + " ".join(f"{p} {'✓' if s[p]['st'] == 'OK' else '✗ ' + s[p]['mv']}" for p in explore.SCREEN) + " | |")
+    for tag, k, val, s in explore.summary():
+        q = jl(os.path.join(sd, tag, f"qg_e{k}", "result.json"))
+        out.append(f"| `{tag}`{f' e{k}' if k else ''} | {how.get(tag, '')} | {'' if val is None else f'{val:.6f}'} | "
+                   + ("not run" if s is None else " ".join(f"{p} {'✓' if s[p]['st'] == 'OK' else '✗ ' + s[p]['mv']}" for p in explore.SCREEN))
+                   + f" | {q['verdict'] if q else ''} |")
+    out.append("\nValidation losses are comparable only between runs on the same files (the anchor runs' validation "
+               "positions include anchors, held at v4.7.0's own scores).\n")
+    return out
+
+
 def stage_section(n):
     sd, dd = os.path.join(NETS, f"s{n}"), os.path.join(DATA, f"s{n}")
     segs = jl(os.path.join(dd, "segments.json"))
@@ -159,6 +190,7 @@ def stage_section(n):
         tr = jl(os.path.join(sd, tag, "train.json"))
         if tr:
             out += train_section(n, tag, tr)
+    out += explore_section(n)
     gates = sorted((jl(p) for p in glob.glob(os.path.join(sd, "fg_*", "result.json"))), key=lambda x: x["finished"])
     for res in gates:
         out += gate_section(n, res)

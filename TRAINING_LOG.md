@@ -275,7 +275,7 @@ Quick-gate positions "solved every time" by v4.7.0 (in every 30 s run of every n
 
 v4.7.0 against itself with the match settings, 300 games (150 pairs; a check of the setup and of the noise, not a gate: the SPRT bar of every candidate is relative to v4.7.0 in its own games, and a 3000-game self-match would cost about 8 hours): 144 / 19 / 137, Elo +8.1 ± 34.8, LLR 0.42. Pairs (LL, LD, WL+DD, WD, WW): [25, 9, 79, 8, 29]. Games with a sacrifice: 299 and 299 of 300 (99.7% and 99.7%). Unusual endings (time, crash, illegal): 0.
 
-**Pipeline status** (2026-12-09 10:15 UTC): 2026-12-09 10:11:31Z stage 1: every remedy failed; stopping with the last accepted net
+**Pipeline status** (2026-12-09 15:07 UTC): 2026-12-09 15:06:04Z explore: variants done
 
 ## Stage 1: 10,000,000 new positions
 
@@ -305,6 +305,45 @@ v4.7.0 against itself with the match settings, 300 games (150 pairs; a check of 
 |---|---|---|---|
 | 1 | 0.011006 | 0.010909 | fail: missed P1, F10 (missed P1 d7d8q, F10 d4c4); tests pass |
 | 2 | 0.010795 | 0.010851 | fail: missed P1, P6, P4, X3 (missed P1 d7d8q, P6 d4c4, P4 e8d7, X3 h4b4); tests pass |
+
+**Outside the plan** (asked for after every remedy failed; `tools/retrain/explore.py`): more candidates trained on the same data from v4.7.0's net, each first screened once at 30 s on the five positions the plan's candidates lost (P1, P4, X3, P6, F10); those that solve all five go through the official quick gate, and those that pass it through the full gate, both unchanged.
+
+| Candidate | How | Val loss | Screen (✗ = missed, with the move played) | Quick gate |
+|---|---|---|---|---|
+| control 1 | v4.7.0's own net, loaded from its file like every candidate | | P1 ✓ P4 ✓ X3 ✓ P6 ✓ F10 ✓ | |
+| control 2 | v4.7.0's own net, loaded from its file like every candidate | | P1 ✓ P4 ✓ X3 ✓ P6 ✓ F10 ✓ | |
+| `x_lr1e-5` e1 | lr 1e-05, 4 epochs | 0.011664 | P1 ✗ d7d8q P4 ✗ e8d7 X3 ✓ P6 ✓ F10 ✓ |  |
+| `x_lr1e-5` e2 | lr 1e-05, 4 epochs | 0.011585 | P1 ✓ P4 ✗ e8d7 X3 ✓ P6 ✓ F10 ✓ |  |
+| `x_lr1e-5` e3 | lr 1e-05, 4 epochs | 0.011554 | P1 ✗ d7d8q P4 ✗ e8d7 X3 ✗ h4b4 P6 ✓ F10 ✓ |  |
+| `x_lr1e-5` e4 | lr 1e-05, 4 epochs | 0.011548 | P1 ✗ d7d8q P4 ✗ e8d7 X3 ✗ h4b4 P6 ✗ f5e7 F10 ✗ f5e7 |  |
+| `x_lr2e-5` e1 | lr 2e-05, 4 epochs | 0.011562 | P1 ✗ d7d8q P4 ✓ X3 ✓ P6 ✓ F10 ✓ |  |
+| `x_lr2e-5` e2 | lr 2e-05, 4 epochs | 0.011445 | P1 ✓ P4 ✗ e8d7 X3 ✗ h4b4 P6 ✓ F10 ✓ |  |
+| `x_lr2e-5` e3 | lr 2e-05, 4 epochs | 0.011399 | P1 ✗ d7d8q P4 ✗ e8d7 X3 ✓ P6 ✗ d4c4 F10 ✓ |  |
+| `x_lr2e-5` e4 | lr 2e-05, 4 epochs | 0.011391 | P1 ✗ d7d8q P4 ✗ e8d7 X3 ✓ P6 ✓ F10 ✓ |  |
+| `x_anc10` e1 | lr 5e-05, 4 epochs, anchors x10 (trees) | 0.010843 | P1 ✗ d7d8q P4 ✓ X3 ✗ h4b4 P6 ✓ F10 ✓ |  |
+| `x_anc10` e2 | lr 5e-05, 4 epochs, anchors x10 (trees) | 0.010649 | P1 ✗ g4e3 P4 ✓ X3 ✗ h4b4 P6 ✓ F10 ✓ |  |
+| `x_anc10` e3 | lr 5e-05, 4 epochs, anchors x10 (trees) | 0.010573 | P1 ✗ d7d8q P4 ✗ e8d7 X3 ✓ P6 ✓ F10 ✓ |  |
+| `x_anc10` e4 | lr 5e-05, 4 epochs, anchors x10 (trees) | 0.010559 | P1 ✓ P4 ✗ e8d7 X3 ✓ P6 ✓ F10 ✓ |  |
+| `x_anc30` e1 | lr 0.0001, 4 epochs, anchors x30 (trees) | 0.010535 | P1 ✓ P4 ✓ X3 ✓ P6 ✓ F10 ✓ | pass (warning: X3 missed once, solved in both reruns) |
+| `x_anc30` e2 | lr 0.0001, 4 epochs, anchors x30 (trees) | 0.010283 | P1 ✗ d7d8q P4 ✗ e8d7 X3 ✓ P6 ✓ F10 ✓ |  |
+| `x_anc30` e3 | lr 0.0001, 4 epochs, anchors x30 (trees) | 0.010187 | P1 ✗ d7d8r P4 ✗ e8d7 X3 ✗ h4b4 P6 ✓ F10 ✓ |  |
+| `x_anc30` e4 | lr 0.0001, 4 epochs, anchors x30 (trees) | 0.010172 | P1 ✗ g4e3 P4 ✗ e8d7 X3 ✗ h4b4 P6 ✓ F10 ✓ |  |
+| `x_dense3` e1 | lr 0.0001, 4 epochs, anchors x3 (dense trees) | 0.007967 | P1 ✗ d7d8q P4 ✓ X3 ✓ P6 ✓ F10 ✓ |  |
+| `x_dense3` e2 | lr 0.0001, 4 epochs, anchors x3 (dense trees) | 0.007779 | P1 ✗ d7d8q P4 ✗ e8d7 X3 ✓ P6 ✓ F10 ✓ |  |
+| `x_dense3` e3 | lr 0.0001, 4 epochs, anchors x3 (dense trees) | 0.007711 | P1 ✓ P4 ✓ X3 ✓ P6 ✓ F10 ✓ | fail: P2 missed and missed again in a rerun |
+| `x_dense3` e4 | lr 0.0001, 4 epochs, anchors x3 (dense trees) | 0.007701 | P1 ✗ d7d8q P4 ✗ e8d7 X3 ✓ P6 ✓ F10 ✓ |  |
+| `x_dense3lo` e1 | lr 5e-05, 4 epochs, anchors x3 (dense trees) | 0.008146 | P1 ✗ d7d8q P4 ✗ e8d7 X3 ✗ h4b4 P6 ✓ F10 ✓ |  |
+| `x_dense3lo` e2 | lr 5e-05, 4 epochs, anchors x3 (dense trees) | 0.007998 | P1 ✗ d7d8q P4 ✓ X3 ✗ h4b4 P6 ✓ F10 ✗ f5e7 |  |
+| `x_dense3lo` e3 | lr 5e-05, 4 epochs, anchors x3 (dense trees) | 0.007942 | P1 ✗ d7d8r P4 ✗ e8d7 X3 ✓ P6 ✓ F10 ✓ |  |
+| `x_dense3lo` e4 | lr 5e-05, 4 epochs, anchors x3 (dense trees) | 0.007933 | P1 ✗ d7d8q P4 ✗ e8d7 X3 ✓ P6 ✓ F10 ✓ |  |
+| `main` e1 | the plan's main run (lr 0.0001) | 0.011117 | P1 ✓ P4 ✗ e8d7 X3 ✗ h4b4 P6 ✓ F10 ✓ | fail: missed P4, X3 |
+| `main` e2 | the plan's main run (lr 0.0001) | 0.010842 | P1 ✗ d7d8q P4 ✓ X3 ✗ h4b4 P6 ✓ F10 ✓ | fail: missed P1, X3 |
+| `main` e3 | the plan's main run (lr 0.0001) | 0.010746 | P1 ✓ P4 ✓ X3 ✗ h4b4 P6 ✓ F10 ✓ |  |
+| `main` e4 | the plan's main run (lr 0.0001) | 0.010727 | P1 ✗ d7d8q P4 ✗ e8d7 X3 ✓ P6 ✓ F10 ✓ |  |
+| `x_blend10` | 0.1 of `main` epoch 4, the rest v4.7.0 |  | P1 ✗ d7d8q P4 ✓ X3 ✓ P6 ✓ F10 ✓ |  |
+| `x_blend05` | 0.05 of `main` epoch 4, the rest v4.7.0 |  | P1 ✗ d7d8q P4 ✗ e8d7 X3 ✗ h4b4 P6 ✓ F10 ✓ |  |
+
+Validation losses are comparable only between runs on the same files (the anchor runs' validation positions include anchors, held at v4.7.0's own scores).
 
 **Full gate `blend50`** (`nets/s1/blend50.nnue`): **FAIL** — fast tests failed: hash_option_sets_the_table_size; slow tests failed: hash_option_sets_the_table_size; P1 0/8 (baseline 8/8); P4 0/8 (baseline 8/8); X1 0/8 (baseline 5/8); X3 6/8 (baseline 8/8); studies total 54 < baseline 75
 
