@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""Stage 1, outside the plan (asked for after every remedy failed): other ways to train on
+Stage 1's 10M positions, looking for a net that keeps the 30 s studies.
+
+Every variant starts from v4.7.0's net (rule 4) and uses only AggroChess's own positions:
+Stage 1's data and the puzzle-tree anchors (v4.7.0's own search trees of the test positions,
+held at v4.7.0's own evaluation). Each checkpoint first gets a one-minute screen: the five
+positions the plan's candidates lost (P1, P4, X3, P6, F10), once at 30 s, 1 thread, no book.
+A screen picks what to look at further and replaces nothing: a net that passes it still has to
+pass the official quick gate and then the full gate, unchanged.
+
+usage: explore.py dense      dump denser puzzle trees (every 100th evaluated position)
+       explore.py run        train and screen the variants, quick-gate the survivors
+       explore.py status
+"""
+import glob, json, os, re, subprocess, sys
+from concurrent.futures import ThreadPoolExecutor
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pipeline as P
+
+X = os.path.join(P.NETS, "s1")
+LOG = os.path.join(P.NETS, "explore.log")
+SCREEN = ["P1", "P4", "X3", "P6", "F10"]
+DENSE = os.path.join(P.NETS, "s0", "trees100.bin")
+PARENT = P.BASE_NET
+
+
+def log(msg):
+    P.log("explore: " + msg)
+    with open(LOG, "a") as f:
+        f.write(P.time.strftime("%Y-%m-%d %H:%M:%SZ ", P.time.gmtime()) + msg + "\n")
+
+
+def dense():
+    """v4.7.0's search trees of every test position at 30 s, every 100th evaluated position."""
+    if os.path.exists(DENSE):
+        return
+    d = os.path.join(P.NETS, "s0", "trees100")
+    os.makedirs(d, exist_ok=True)
+    jobs = [("puzzles", P.PUZ[:1]), ("extra", P.PUZ[1:]), ("famous", P.FAM)]
+
+    def one(j):
+        name, files = j
+        out = os.path.join(d, name + ".txt")
+        if os.path.exists(out) and "solved" in open(out).read():
+            return
+        fen = os.path.join(d, name + ".fen")
+        if os.path.exists(fen):
+            os.remove(fen)
+        env = P.env_without_net(AGGRO_EVALDUMP=fen, AGGRO_EVALDUMP_N="100")
+        P.epd_job(P.BASE_ENG, P.MS30, files, out, env)
+    log("dumping denser puzzle trees (every 100th evaluated position, v4.7.0, 30 s, no book)")
+    with ThreadPoolExecutor(P.PAR) as ex:
+        list(ex.map(one, jobs))
+    allf = os.path.join(d, "trees100.fen")
+    with open(allf, "w") as o:
+        for name, _ in jobs:
+            for l in open(os.path.join(d, name + ".fen")):
+                o.write(l.rstrip("\n") + ";0\n")
+    subprocess.run([P.BASE_ENG, "packfens", allf, DENSE + ".tmp"], check=True, capture_output=True)
+    os.replace(DENSE + ".tmp", DENSE)
+    log(f"dense trees: {os.path.getsize(DENSE) // 32:,} positions")
+
+
+def screen_epd():
+    p = os.path.join(X, "screen.epd")
+    if not os.path.exists(p):
+        open(p, "w").writelines(P.epd_lines(SCREEN))
+    return p
+
+
+def screen(nnue, d):
+    """The screen positions once each, 30 s, 3 processes; returns {pid: rec}."""
+    done = os.path.join(d, "screen.json")
+    if os.path.exists(done):
+        return P.jload(done)
+    os.makedirs(d, exist_ok=True)
+    lines = P.epd_lines(SCREEN)
+    parts = [lines[k::P.PAR] for k in range(P.PAR)]
+    files = []
+    for k, part in enumerate(parts):
+        f = os.path.join(d, f"screen_{k}.epd")
+        open(f, "w").writelines(part)
+        files.append(f)
+    env = P.env_without_net(AGGRO_NET=nnue)
+    with ThreadPoolExecutor(P.PAR) as ex:
+        outs = list(ex.map(lambda k: P.epd_job(P.ENG, P.MS30, [files[k]], os.path.join(d, f"screen_{k}.txt"), env), range(len(files))))
+    res = {}
+    for o in outs:
+        res.update(P.parse_epd(o))
+    P.jsave(done, res)
+    return res
+
+
+# name, lr, epochs, extra trainer inputs (beyond Stage 1's data)
+VARIANTS = [
+    ("lr1e-5", 1e-5, 4, ()),
+    ("lr2e-5", 2e-5, 4, ()),
+    ("anc10", 5e-5, 4, (f"anchor=1,rep=10@{P.ANCHORS}",)),
+    ("anc30", 1e-4, 4, (f"anchor=1,rep=30@{P.ANCHORS}",)),
+    ("dense3", 1e-4, 4, (f"anchor=1,rep=3@{DENSE}",)),
+    ("dense3lo", 5e-5, 4, (f"anchor=1,rep=3@{DENSE}",)),
+]
+BLENDS = [("blend10", "main", 4, 0.10), ("blend05", "main", 4, 0.05)]
+
+
+def summary():
+    rows = []
+    for tag in [f"x_{v[0]}" for v in VARIANTS] + ["main"]:
+        tr = P.jload(os.path.join(X, tag, "train.json"))
+        if not tr:
+            continue
+        for e in tr["epochs"]:
+            s = P.jload(os.path.join(X, tag, f"scr_e{e['epoch']}", "screen.json"))
+            rows.append((tag, e["epoch"], e["val"], s))
+    for name, *_ in BLENDS:
+        s = P.jload(os.path.join(X, f"x_{name}", "scr", "screen.json"))
+        rows.append((f"x_{name}", 0, None, s))
+    return rows
+
+
+def passed(s):
+    return s is not None and all(s.get(p, {}).get("st") == "OK" for p in SCREEN)
+
+
+def run():
+    dense()
+    screen_epd()
+    for name, lr, epochs, extra in [("main", None, None, None)] + VARIANTS:
+        tag = f"x_{name}" if lr else name
+        tr = P.train(1, tag, PARENT, lr, epochs, extra) if lr else P.jload(os.path.join(X, "main", "train.json"))
+        for e in tr["epochs"]:
+            k = e["epoch"]
+            s = screen(os.path.join(X, tag, f"cand.e{k}.nnue"), os.path.join(X, tag, f"scr_e{k}"))
+            log(f"{tag} e{k} (val {e['val']:.6f}): " + " ".join(f"{p} {s[p]['st'].strip()} {s[p]['mv']}" for p in SCREEN))
+    for name, src, k, w in BLENDS:
+        d = os.path.join(X, f"x_{name}")
+        os.makedirs(d, exist_ok=True)
+        out = os.path.join(d, "cand.nnue")
+        if not os.path.exists(out + ".f32"):
+            subprocess.run([P.TRAINER, "blend", PARENT, os.path.join(X, src, f"cand.e{k}.f32"), str(w), out], check=True,
+                           capture_output=True)
+        s = screen(out, os.path.join(d, "scr"))
+        log(f"x_{name} ({w:g} of {src} e{k}): " + " ".join(f"{p} {s[p]['st'].strip()} {s[p]['mv']}" for p in SCREEN))
+    # the official quick gate for every checkpoint that passed the screen
+    for tag, k, val, s in summary():
+        if not passed(s):
+            continue
+        nnue = os.path.join(X, tag, f"cand.e{k}.nnue") if k else os.path.join(X, tag, "cand.nnue")
+        q = P.quick_gate(nnue, os.path.join(X, tag, f"qg_e{k}"))
+        log(f"{tag} e{k}: quick gate {q['verdict']}")
+    log("variants done")
+
+
+def status():
+    for tag, k, val, s in summary():
+        q = P.jload(os.path.join(X, tag, f"qg_e{k}", "result.json"))
+        print(f"{tag:12} e{k} val {val if val is None else round(val, 6)}  screen "
+              + ("-" if s is None else " ".join(f"{p}:{s[p]['st'].strip()}" for p in SCREEN))
+              + (f"  quick: {q['verdict']}" if q else ""))
+
+
+if __name__ == "__main__":
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
+    {"dense": dense, "run": run, "status": status}[cmd]()
