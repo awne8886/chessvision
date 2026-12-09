@@ -273,7 +273,7 @@ Quick-gate positions "solved every time" by v4.7.0 (in every 30 s run of every n
 
 v4.7.0 against itself with the match settings, 300 games (150 pairs; a check of the setup and of the noise, not a gate: the SPRT bar of every candidate is relative to v4.7.0 in its own games, and a 3000-game self-match would cost about 8 hours): 144 / 19 / 137, Elo +8.1 ± 34.8, LLR 0.42. Pairs (LL, LD, WL+DD, WD, WW): [25, 9, 79, 8, 29]. Games with a sacrifice: 299 and 299 of 300 (99.7% and 99.7%). Unusual endings (time, crash, illegal): 0.
 
-**Pipeline status** (2026-12-09 09:51 UTC): 2026-12-09 09:46:38Z stage 1: training 'half': lr 5e-05, 2 epochs, from nets/s0/aggro.nnue
+**Pipeline status** (2026-12-09 10:11 UTC): 2026-12-09 10:11:31Z stage 1: every remedy failed; stopping with the last accepted net
 
 ## Stage 1: 10,000,000 new positions
 
@@ -294,8 +294,15 @@ v4.7.0 against itself with the match settings, 300 games (150 pairs; a check of 
 
 | Epoch | Train loss | Validation loss | Quick gate |
 |---|---|---|---|
-| 1 | 0.011428 | 0.011392 | not run |
-| 2 | 0.011209 | 0.011330 | not run |
+| 1 | 0.011428 | 0.011392 | fail: missed P1, P4 (missed P1 g4e3, P4 e8d7); tests pass |
+| 2 | 0.011209 | 0.011330 | fail: missed P1, P4 (missed P1 g4e3, P4 e8d7); tests pass |
+
+**Training `anchor`**: from `nets/s0/aggro.nnue`, learning rate 5e-05, result weight 0.3, 2 epochs, 10384122 positions, 1 min.
+
+| Epoch | Train loss | Validation loss | Quick gate |
+|---|---|---|---|
+| 1 | 0.011006 | 0.010909 | fail: missed P1, F10 (missed P1 d7d8q, F10 d4c4); tests pass |
+| 2 | 0.010795 | 0.010851 | fail: missed P1, P6, P4, X3 (missed P1 d7d8q, P6 d4c4, P4 e8d7, X3 h4b4); tests pass |
 
 **Full gate `blend50`** (`nets/s1/blend50.nnue`): **FAIL** — fast tests failed: hash_option_sets_the_table_size; slow tests failed: hash_option_sets_the_table_size; P1 0/8 (baseline 8/8); P4 0/8 (baseline 8/8); X1 0/8 (baseline 5/8); X3 6/8 (baseline 8/8); studies total 54 < baseline 75
 
@@ -351,6 +358,6 @@ v4.7.0 against itself with the match settings, 300 games (150 pairs; a check of 
 - Scale: slope 1.0063 over 24391 positions of `data/s1/gen_0.bin` (every 100th).
 - Bench: 128519 nodes, 413244 nps (v4.7.0 binary on the same host: 170599 nodes, 421232 nps).
 
-Candidates so far: `blend50`, `blend25`; the next remedy is being tried.
+**Decision: stopped.** Every candidate of this stage failed (above); `aggro.nnue` stays the last accepted net.
 
 <!-- auto:end -->
