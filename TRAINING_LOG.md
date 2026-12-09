@@ -275,7 +275,7 @@ Quick-gate positions "solved every time" by v4.7.0 (in every 30 s run of every n
 
 v4.7.0 against itself with the match settings, 300 games (150 pairs; a check of the setup and of the noise, not a gate: the SPRT bar of every candidate is relative to v4.7.0 in its own games, and a 3000-game self-match would cost about 8 hours): 144 / 19 / 137, Elo +8.1 ± 34.8, LLR 0.42. Pairs (LL, LD, WL+DD, WD, WW): [25, 9, 79, 8, 29]. Games with a sacrifice: 299 and 299 of 300 (99.7% and 99.7%). Unusual endings (time, crash, illegal): 0.
 
-**Pipeline status** (2026-12-09 19:53 UTC): 2026-12-09 19:52:37Z explore: information match main_e4 against v4.7.0 (at most 600 games)
+**Pipeline status** (2026-12-09 22:46 UTC): 2026-12-09 22:45:46Z explore: information matches done
 
 ## Stage 1: 10,000,000 new positions
 
@@ -593,3 +593,17 @@ stopped after three rounds: going on would select on noise, not on quality.
 
 What would make the gate measure the net rather than the noise is a decision about the gate,
 which the rules leave to the user (see the summary to the user of 9 December).
+
+**Does training on this data make the net stronger at all?** For information only (not a
+gate), two candidates played v4.7.0 with the gate's match settings (10s+0.1s, 1 thread,
+the gate's openings in pairs, `tools/retrain/match_batched.py`), 600 games each:
+
+| Candidate vs v4.7.0 | Games | W / D / L | Pairs (0, ½, 1, 1½, 2) | Elo (95%) | LLR (−10, 0) | Sacrifice rate cand / v4.7.0 |
+|---|---|---|---|---|---|---|
+| main run e4 (the plan's settings) | 600 | 290 / 55 / 255 | 57, 22, 122, 27, 72 | +20 (−7 to +47) | 1.33 | 99.8% / 99.2% |
+| `x_both` e4 (the closest full-gate fail) | 600 | 287 / 47 / 266 | 58, 15, 137, 28, 62 | +12 (−14 to +38) | 0.97 | 100.0% / 99.7% |
+
+Both lean stronger and neither is proven so: each interval still includes 0, and neither SPRT
+reached a decision. Both keep sacrificing as often as v4.7.0. So training on AggroChess's own
+self-play data does not cost strength or style and probably adds a little. What it moves is
+the puzzle results, and those, as above, the gate cannot yet tell from noise.
