@@ -275,7 +275,7 @@ Quick-gate positions "solved every time" by v4.7.0 (in every 30 s run of every n
 
 v4.7.0 against itself with the match settings, 300 games (150 pairs; a check of the setup and of the noise, not a gate: the SPRT bar of every candidate is relative to v4.7.0 in its own games, and a 3000-game self-match would cost about 8 hours): 144 / 19 / 137, Elo +8.1 ± 34.8, LLR 0.42. Pairs (LL, LD, WL+DD, WD, WW): [25, 9, 79, 8, 29]. Games with a sacrifice: 299 and 299 of 300 (99.7% and 99.7%). Unusual endings (time, crash, illegal): 0.
 
-**Pipeline status** (2026-12-09 15:42 UTC): 2026-12-09 15:41:32Z explore: x_anc30_e1: full gate FAIL: X1 5/8 (baseline 7/8); famous at 5 s: 11 < baseline 12
+**Pipeline status** (2026-12-09 17:46 UTC): 2026-12-09 17:46:35Z explore: round 2 done
 
 ## Stage 1: 10,000,000 new positions
 
@@ -336,6 +336,30 @@ v4.7.0 against itself with the match settings, 300 games (150 pairs; a check of 
 | `x_dense3lo` e2 | lr 5e-05, 4 epochs, anchors x3 (dense trees) | 0.007998 | P1 ✗ d7d8q P4 ✓ X3 ✗ h4b4 P6 ✓ F10 ✗ f5e7 |  |
 | `x_dense3lo` e3 | lr 5e-05, 4 epochs, anchors x3 (dense trees) | 0.007942 | P1 ✗ d7d8r P4 ✗ e8d7 X3 ✓ P6 ✓ F10 ✓ |  |
 | `x_dense3lo` e4 | lr 5e-05, 4 epochs, anchors x3 (dense trees) | 0.007933 | P1 ✗ d7d8q P4 ✗ e8d7 X3 ✓ P6 ✓ F10 ✓ |  |
+| `x_anc30lo` e1 | lr 5e-05, 4 epochs, anchors x30 (trees) | 0.010789 | P1 ✓ P4 ✗ e8d7 X3 ✓ P6 ✓ F10 ✓ X1 ✗ c7d7 P2 ✗ a4a3 · famous at 5 s 10/12 |  |
+| `x_anc30lo` e2 | lr 5e-05, 4 epochs, anchors x30 (trees) | 0.010589 | P1 ✗ g4e3 P4 ✗ e8d7 X3 ✓ P6 ✓ F10 ✓ X1 ✗ c7d7 P2 ✓ · famous at 5 s 12/12 |  |
+| `x_anc30lo` e3 | lr 5e-05, 4 epochs, anchors x30 (trees) | 0.010511 | P1 ✓ P4 ✓ X3 ✓ P6 ✓ F10 ✓ X1 ✗ c7d7 P2 ✓ · famous at 5 s 10/12 |  |
+| `x_anc30lo` e4 | lr 5e-05, 4 epochs, anchors x30 (trees) | 0.010499 | P1 ✓ P4 ✓ X3 ✗ h4b4 P6 ✗ d4c4 F10 ✓ X1 ✗ c7d7 P2 ✓ · famous at 5 s 12/12 |  |
+| `x_anc100` e1 | lr 0.0001, 4 epochs, anchors x100 (trees) | 0.010467 | P1 ✗ d7d8r P4 ✓ X3 ✓ P6 ✓ F10 ✓ X1 ✗ c7d7 P2 ✓ · famous at 5 s 10/12 |  |
+| `x_anc100` e2 | lr 0.0001, 4 epochs, anchors x100 (trees) | 0.010234 | P1 ✗ d7d8q P4 ✓ X3 ✓ P6 ✓ F10 ✓ X1 ✗ c7d7 P2 ✓ · famous at 5 s 11/12 |  |
+| `x_anc100` e3 | lr 0.0001, 4 epochs, anchors x100 (trees) | 0.010155 | P1 ✗ d7d8q P4 ✓ X3 ✓ P6 ✓ F10 ✓ X1 ✗ c7d7 P2 ✓ · famous at 5 s 10/12 |  |
+| `x_anc100` e4 | lr 0.0001, 4 epochs, anchors x100 (trees) | 0.010138 | P1 ✓ P4 ✗ e8d7 X3 ✓ P6 ✓ F10 ✓ X1 ✗ c7d7 P2 ✗ a4a3 · famous at 5 s 12/12 |  |
+| `x_anc30hi` e1 | lr 0.0002, 4 epochs, anchors x30 (trees) | 0.010227 | P1 ✗ d7d8q P4 ✗ e8d7 X3 ✗ h4b4 P6 ✓ F10 ✓ X1 ✓ P2 ✓ · famous at 5 s 11/12 |  |
+| `x_anc30hi` e2 | lr 0.0002, 4 epochs, anchors x30 (trees) | 0.009933 | P1 ✗ d7d8q P4 ✓ X3 ✓ P6 ✓ F10 ✓ X1 ✗ c7d7 P2 ✓ · famous at 5 s 12/12 |  |
+| `x_anc30hi` e3 | lr 0.0002, 4 epochs, anchors x30 (trees) | 0.009828 | P1 ✓ P4 ✗ e8d7 X3 ✓ P6 ✓ F10 ✓ X1 ✗ c7d7 P2 ✓ · famous at 5 s 11/12 |  |
+| `x_anc30hi` e4 | lr 0.0002, 4 epochs, anchors x30 (trees) | 0.009813 | P1 ✗ d7d8q P4 ✓ X3 ✓ P6 ✗ d4c4 F10 ✗ d4c4 X1 ✗ c7d7 P2 ✓ · famous at 5 s 11/12 |  |
+| `x_dense10` e1 | lr 0.0001, 4 epochs, anchors x10 (dense trees) | 0.007910 | P1 ✗ d7d8q P4 ✓ X3 ✓ P6 ✓ F10 ✓ X1 ✗ c7d7 P2 ✓ · famous at 5 s 10/12 |  |
+| `x_dense10` e2 | lr 0.0001, 4 epochs, anchors x10 (dense trees) | 0.007753 | P1 ✗ d7d8q P4 ✓ X3 ✓ P6 ✗ d4c4 F10 ✗ d4c4 X1 ✓ P2 ✓ · famous at 5 s 11/12 |  |
+| `x_dense10` e3 | lr 0.0001, 4 epochs, anchors x10 (dense trees) | 0.007695 | P1 ✗ d7d8q P4 ✓ X3 ✓ P6 ✓ F10 ✓ X1 ✓ P2 ✓ · famous at 5 s 11/12 |  |
+| `x_dense10` e4 | lr 0.0001, 4 epochs, anchors x10 (dense trees) | 0.007684 | P1 ✗ d7d8q P4 ✗ e8d7 X3 ✗ h4b4 P6 ✓ F10 ✓ X1 ✗ c7d7 P2 ✓ · famous at 5 s 11/12 |  |
+| `x_dense10lo` e1 | lr 5e-05, 4 epochs, anchors x10 (dense trees) | 0.008092 | P1 ✗ d7d8q P4 ✗ e8d7 X3 ✗ h4b4 P6 ✓ F10 ✓ X1 ✗ c7d7 P2 ✓ · famous at 5 s 11/12 |  |
+| `x_dense10lo` e2 | lr 5e-05, 4 epochs, anchors x10 (dense trees) | 0.007950 | P1 ✓ P4 ✓ X3 ✓ P6 ✓ F10 ✓ X1 ✗ c7d7 P2 ✓ · famous at 5 s 10/12 |  |
+| `x_dense10lo` e3 | lr 5e-05, 4 epochs, anchors x10 (dense trees) | 0.007896 | P1 ✓ P4 ✓ X3 ✓ P6 ✓ F10 ✓ X1 ✓ P2 ✗ a4a3 · famous at 5 s 11/12 |  |
+| `x_dense10lo` e4 | lr 5e-05, 4 epochs, anchors x10 (dense trees) | 0.007886 | P1 ✗ d7d8q P4 ✗ e8d7 X3 ✗ h4b4 P6 ✓ F10 ✓ X1 ✓ P2 ✓ · famous at 5 s 11/12 |  |
+| `x_both` e1 | lr 0.0001, 4 epochs, anchors x30 (trees), anchors x3 (dense trees) | 0.007593 | P1 ✗ d7d8q P4 ✓ X3 ✗ h4b4 P6 ✓ F10 ✓ X1 ✗ c7d7 P2 ✓ · famous at 5 s 11/12 |  |
+| `x_both` e2 | lr 0.0001, 4 epochs, anchors x30 (trees), anchors x3 (dense trees) | 0.007408 | P1 ✗ d7d8q P4 ✓ X3 ✓ P6 ✓ F10 ✓ X1 ✗ c7d7 P2 ✓ · famous at 5 s 11/12 |  |
+| `x_both` e3 | lr 0.0001, 4 epochs, anchors x30 (trees), anchors x3 (dense trees) | 0.007352 | P1 ✓ P4 ✓ X3 ✓ P6 ✓ F10 ✗ d4c4 X1 ✗ c7d7 P2 ✓ · famous at 5 s 10/12 |  |
+| `x_both` e4 | lr 0.0001, 4 epochs, anchors x30 (trees), anchors x3 (dense trees) | 0.007341 | P1 ✓ P4 ✓ X3 ✓ P6 ✓ F10 ✓ X1 ✓ P2 ✓ · famous at 5 s 11/12 | pass |
 | `main` e1 | the plan's main run (lr 0.0001) | 0.011117 | P1 ✓ P4 ✗ e8d7 X3 ✗ h4b4 P6 ✓ F10 ✓ | fail: missed P4, X3 |
 | `main` e2 | the plan's main run (lr 0.0001) | 0.010842 | P1 ✗ d7d8q P4 ✓ X3 ✗ h4b4 P6 ✓ F10 ✓ | fail: missed P1, X3 |
 | `main` e3 | the plan's main run (lr 0.0001) | 0.010746 | P1 ✓ P4 ✓ X3 ✗ h4b4 P6 ✓ F10 ✓ |  |
