@@ -105,14 +105,14 @@ def gate_section(n, res):
         out.append("|---|---|---|---|")
         for r in st["rows"]:
             if r.get("fortress"):
-                out.append(f"| {r['pid']} {NAMES.get(r['pid'], '')} | {'draw' if r['ok'] else 'NOT a draw'} | draw | {' '.join(short(s) for s in r['scores'])} (v4.7.0: {' '.join(short(s) for s in r['base_scores'])}) |")
+                out.append(f"| {r['pid']} {NAMES.get(r['pid'], '')} | draw {r.get('draws', '?')}/8{'' if r['ok'] else ' ✗'} | draw {r.get('base_draws', '?')}/8 | {' '.join(short(s) for s in r['scores'])} (v4.7.0: {' '.join(short(s) for s in r['base_scores'])}) |")
             else:
                 out.append(f"| {r['pid']} {NAMES.get(r['pid'], '')} | {r['solved']}/8{'' if r['ok'] else ' ✗'} | {r['base']}/8 | {' · '.join(short(x) for x in r['runs'])} |")
         out.append("")
     for key, t in (("f30", "30 s"), ("f5", "5 s")):
         if key in c:
             misses = [p for p, v in c[key]["runs"].items() if not v.startswith("OK")]
-            out.append(f"- Famous at {t}: {c[key]['solved']}/12 (baseline {c[key]['base']})" + (f", missed {', '.join(c[key]['runs'][p][5:] and p + ' ' + c[key]['runs'][p][5:] for p in misses)}" if misses else "") + ".")
+            out.append(f"- Famous at {t}: {c[key]['solved']}/12 (v4.7.0 in the same gate: {c[key]['base']})" + (f", missed {', '.join(c[key]['runs'][p][5:] and p + ' ' + c[key]['runs'][p][5:] for p in misses)}" if misses else "") + ".")
     m = c.get("match")
     if m:
         if "skipped" in m:
@@ -151,8 +151,8 @@ def stage_section(n):
         out.append(f"**Data**: generating, {have:,} of {pipeline.STAGES[n]:,} positions so far (seeds {', '.join(str(s['seed']) for s in segs)}).")
     r = jl(os.path.join(dd, "replay.json"))
     if r:
-        out.append(f" Replay: {r['positions']:,} positions sampled from the {r['from']:,} of earlier stages (seed {r['seed']}).\n"
-                   if r["positions"] else " Replay: none (no earlier stage).\n")
+        out.append(f"**Replay**: {r['positions']:,} positions sampled from the {r['from']:,} of earlier stages (seed {r['seed']}).\n"
+                   if r["positions"] else "**Replay**: none (no earlier stage).\n")
     else:
         out.append("")
     for tag in ("main", "half", "anchor"):

@@ -509,11 +509,16 @@ def full_gate(n, name, cand_nnue, cand_f32):
     for pid, bl in base["studies"].items():
         cl = tb["studies"].get(pid, [])
         if bl[0]["st"] == "----":
+            # the draw verdict: a score within 50 cp of 0; the candidate needs it in as many runs as
+            # v4.7.0 in the same gate (all 8 on every host so far)
+            def draws(lst):
+                return sum(1 for r in lst if re.fullmatch(r"cp -?\d+", r["score"]) and abs(int(r["score"].split()[1])) <= 50)
             scores = [r["score"] for r in cl]
-            ok = len(cl) == 8 and all(re.fullmatch(r"cp -?\d+", s) and abs(int(s.split()[1])) <= 50 for s in scores)
-            rows.append({"pid": pid, "fortress": True, "scores": scores, "base_scores": [r["score"] for r in bl], "ok": ok})
+            ok = len(cl) == 8 and draws(cl) >= draws(bl)
+            rows.append({"pid": pid, "fortress": True, "scores": scores, "base_scores": [r["score"] for r in bl],
+                         "draws": draws(cl), "base_draws": draws(bl), "ok": ok})
             if not ok:
-                reasons.append(f"{pid} (Penrose) not scored as a draw: {' '.join(scores)}")
+                reasons.append(f"{pid} (Penrose) scored as a draw in {draws(cl)}/8 runs (v4.7.0 {draws(bl)}/8): {' '.join(scores)}")
             continue
         c, b = solved(cl), solved(bl)
         tot += c

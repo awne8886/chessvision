@@ -223,8 +223,8 @@ Choices made where the plan left room (the same for the baseline and every candi
   full gate's), so it can only get shorter; and when a checkpoint misses one of them, v4.7.0
   is run on that position on the same host right away, and a position v4.7.0 misses too is not
   counted against the checkpoint (it is then no longer "solved every time").
-- **Penrose's fortress** keeps the baseline's verdict when all 8 runs score within ±50 cp (the
-  baseline: 0 in every run).
+- **Penrose's fortress** keeps the baseline's verdict when a run scores within ±50 cp of 0, in
+  as many of the 8 runs as v4.7.0 in the same gate (v4.7.0: 0 in every run so far, so all 8).
 - **The match** is played in batches of 25 openings, and the SPRT (computed as fastchess does:
   logistic, pentanomial, the same formula, checked against fastchess's own output) is looked at
   after each batch. Batches can be resumed; the result is the same test, looked at slightly less
@@ -273,10 +273,10 @@ Quick-gate positions "solved every time" by v4.7.0 (in every 30 s run of every n
 
 v4.7.0 against itself with the match settings, 300 games (150 pairs; a check of the setup and of the noise, not a gate: the SPRT bar of every candidate is relative to v4.7.0 in its own games, and a 3000-game self-match would cost about 8 hours): 144 / 19 / 137, Elo +8.1 ± 34.8, LLR 0.42. Pairs (LL, LD, WL+DD, WD, WW): [25, 9, 79, 8, 29]. Games with a sacrifice: 299 and 299 of 300 (99.7% and 99.7%). Unusual endings (time, crash, illegal): 0.
 
-**Pipeline status** (2026-12-09 00:58 UTC): 2026-12-09 00:57:47Z stage 1: datagen segment 0, 10000000 more positions, seed 20261209100, 3000 nodes, parent nets/s0/aggro.nnue
+**Pipeline status** (2026-12-09 01:38 UTC): 2026-12-09 01:38:23Z stage 1: datagen segment 1, 9395829 more positions, seed 20261209101, 3000 nodes, parent nets/s0/aggro.nnue
 
 ## Stage 1: 10,000,000 new positions
 
-**Data**: generating, 23,081 of 10,000,000 positions so far (seeds 20261209100).
+**Data**: generating, 609,866 of 10,000,000 positions so far (seeds 20261209100, 20261209101).
 
 <!-- auto:end -->
