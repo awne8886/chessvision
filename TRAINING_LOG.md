@@ -267,13 +267,13 @@ Famous at 30 s: **12/12** — F1 ✓ c2c3, F2 ✓ c4f7 551, F3 ✓ b2b4, F4 ✓ 
 
 Famous at 5 s: **11/12** — F1 ✓ c2c3, F2 ✓ c4f7 661, F3 ✓ b2b4, F4 ✓ c3b5 491, F5 ✓ d1d7 1056, F6 ✓ b6a4 202, F7 ✓ e1e7 955, F8 ✓ d3h7 438, F9 ✗ f3f4 320, F10 ✓ d4d6 819, F11 ✓ d1d4 229, F12 ✓ g4e6 184
 
-Quick-gate positions "solved every time" by v4.7.0 (in every 30 s run of every no-book measurement so far, this one and the v4.7.0 runs inside each full gate): P1, P2, P3, P6, P7, P4, X2, X3, F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12.
+Quick-gate positions "solved every time" by v4.7.0 (in every 30 s run of every no-book measurement so far, this one and the v4.7.0 runs inside each full gate): P1, P2, P3, P6, P7, P4, X3, F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12.
 
 ### Calibration self-match
 
 v4.7.0 against itself with the match settings, 300 games (150 pairs; a check of the setup and of the noise, not a gate: the SPRT bar of every candidate is relative to v4.7.0 in its own games, and a 3000-game self-match would cost about 8 hours): 144 / 19 / 137, Elo +8.1 ± 34.8, LLR 0.42. Pairs (LL, LD, WL+DD, WD, WW): [25, 9, 79, 8, 29]. Games with a sacrifice: 299 and 299 of 300 (99.7% and 99.7%). Unusual endings (time, crash, illegal): 0.
 
-**Pipeline status** (2026-12-09 08:37 UTC): 2026-12-09 08:36:36Z stage 1: full gate 'blend50' (nets/s1/blend50.nnue)
+**Pipeline status** (2026-12-09 09:51 UTC): 2026-12-09 09:46:38Z stage 1: training 'half': lr 5e-05, 2 epochs, from nets/s0/aggro.nnue
 
 ## Stage 1: 10,000,000 new positions
 
@@ -289,5 +289,68 @@ v4.7.0 against itself with the match settings, 300 games (150 pairs; a check of 
 | 2 | 0.010813 | 0.010842 | fail: missed P1, X3 (missed P1 d7d8q, X3 h4b4); tests pass |
 | 3 | 0.010619 | 0.010746 | not run |
 | 4 | 0.010556 | 0.010727 | not run |
+
+**Training `half`**: from `nets/s0/aggro.nnue`, learning rate 5e-05, result weight 0.3, 2 epochs, 10000436 positions, 1 min.
+
+| Epoch | Train loss | Validation loss | Quick gate |
+|---|---|---|---|
+| 1 | 0.011428 | 0.011392 | not run |
+| 2 | 0.011209 | 0.011330 | not run |
+
+**Full gate `blend50`** (`nets/s1/blend50.nnue`): **FAIL** — fast tests failed: hash_option_sets_the_table_size; slow tests failed: hash_option_sets_the_table_size; P1 0/8 (baseline 8/8); P4 0/8 (baseline 8/8); X1 0/8 (baseline 5/8); X3 6/8 (baseline 8/8); studies total 54 < baseline 75
+
+- Tests (fast): failed hash_option_sets_the_table_size; v4.7.0's net in the same run: pass.
+- Tests (slow, AGGRO_SLOW_TESTS=1): failed hash_option_sets_the_table_size; v4.7.0's net in the same run: pass.
+- Studies: **54** (v4.7.0 in the same gate: 75).
+
+| Position | Solved | v4.7.0 | Candidate runs |
+|---|---|---|---|
+| P1 Plaskett, 1.Nf6+ | 0/8 ✗ | 8/8 | d7d8q -340 · d7d8q -357 · d7d8q -346 · g4e3 -424 · d7d8q -353 · g4e3 -347 · g4e5 -352 · d7d8q -344 |
+| P1b Plaskett, 3.Bc2+ | 8/8 | 7/8 | d1c2 379 · d1c2 379 · d1c2 379 · d1c2 379 · d1c2 379 · d1c2 379 · d1c2 379 · d1c2 379 |
+| P2 Topalov-Shirov, ...Bh3 | 8/8 | 8/8 | f5h3 253 · f5h3 253 · f5h3 253 · f5h3 253 · f5h3 253 · f5h3 253 · f5h3 253 · f5h3 253 |
+| P3 Asauskas-Malisauskas, Qf6+ | 8/8 | 8/8 | f3f6 688 · f3f6 688 · f3f6 716 · f3f6 716 · f3f6 716 · f3f6 688 · f3f6 721 · f3f6 716 |
+| P5 Penrose (fortress) | draw 8/8 | draw 8/8 | 0 0 0 0 0 0 0 0 (v4.7.0: 0 0 0 0 0 0 0 0) |
+| P6 Weird Check, 1.Rd6+ | 8/8 | 8/8 | d4d6 644 · d4d6 644 · d4d6 586 · d4d6 586 · d4d6 586 · d4d6 586 · d4d6 586 · d4d6 586 |
+| P7 Friedel, 1.Ba4+ | 8/8 | 8/8 | c2a4 180 · c2a4 180 · c2a4 180 · c2a4 180 · c2a4 180 · c2a4 180 · c2a4 180 · c2a4 180 |
+| P4 Salai, 1.f4 | 0/8 ✗ | 8/8 | e8d7 181 · e8d7 181 · e8d7 181 · e8d7 181 · e8d7 181 · e8d7 181 · e8d7 181 · e8d7 181 |
+| X1 Amann, 1.Qd8 | 0/8 ✗ | 5/8 | d3d4 -4 · c7d7 -38 · c7d7 -38 · d3d4 -4 · d3d4 -4 · d3d4 -4 · d3d4 -4 · d3d4 -4 |
+| X2 1.Nc6 | 8/8 | 7/8 | b8c6 -59 · b8c6 -59 · b8c6 -59 · b8c6 -59 · b8c6 -59 · b8c6 -59 · b8c6 -59 · b8c6 -59 |
+| X3 1.Rxh1 | 6/8 ✗ | 8/8 | h4h1 -123 · h4h1 -170 · h4b4 -167 · h4h1 -228 · h4h1 -114 · h4h1 -114 · h4h1 -113 · h4b4 -226 |
+| X4 Smyslov, 1.f6 | 0/8 | 0/8 | c6c7 148 · c6c7 148 · c6c7 148 · c6c7 148 · c6c7 148 · c6c7 148 · c6c7 148 · c6c7 148 |
+
+- Famous at 30 s: 12/12 (v4.7.0 in the same gate: 12).
+- Famous at 5 s: 11/12 (v4.7.0 in the same gate: 11), missed F12 g4f3 cp 256.
+- Match: not played (the candidate had already failed: fast tests failed: hash_option_sets_the_table_size; slow tests failed: hash_option_sets_the_table_size; P1 0/8 (baseline 8/8); P4 0/8 (baseline 8/8); X1 0/8 (baseline 5/8); X3 6/8 (baseline 8/8); studies total 54 < baseline 75).
+- Scale: slope 0.9975 over 24391 positions of `data/s1/gen_0.bin` (every 100th).
+- Bench: 175521 nodes, 468056 nps (v4.7.0 binary on the same host: 170599 nodes, 434094 nps).
+
+**Full gate `blend25`** (`nets/s1/blend25.nnue`): **FAIL** — P1 0/8 (baseline 8/8); P6 2/8 (baseline 8/8); studies total 66 < baseline 72; famous at 30 s: 11 < baseline 12
+
+- Tests (fast): pass.
+- Tests (slow, AGGRO_SLOW_TESTS=1): pass.
+- Studies: **66** (v4.7.0 in the same gate: 72).
+
+| Position | Solved | v4.7.0 | Candidate runs |
+|---|---|---|---|
+| P1 Plaskett, 1.Nf6+ | 0/8 ✗ | 8/8 | g4e3 -278 · g4e3 -278 · g4e3 -278 · g4e3 -278 · g4e3 -278 · g4e3 -278 · g4e3 -278 · g4e3 -278 |
+| P1b Plaskett, 3.Bc2+ | 8/8 | 4/8 | d1c2 377 · d1c2 370 · d1c2 349 · d1c2 389 · d1c2 367 · d1c2 462 · d1c2 403 · d1c2 423 |
+| P2 Topalov-Shirov, ...Bh3 | 8/8 | 8/8 | f5h3 273 · f5h3 273 · f5h3 267 · f5h3 267 · f5h3 267 · f5h3 267 · f5h3 267 · f5h3 273 |
+| P3 Asauskas-Malisauskas, Qf6+ | 8/8 | 8/8 | f3f6 884 · f3f6 884 · f3f6 870 · f3f6 870 · f3f6 870 · f3f6 826 · f3f6 870 · f3f6 870 |
+| P5 Penrose (fortress) | draw 8/8 | draw 8/8 | -50 -50 -50 -50 -50 0 -50 -50 (v4.7.0: 0 0 0 0 0 0 0 0) |
+| P6 Weird Check, 1.Rd6+ | 2/8 ✗ | 8/8 | f5e7 409 · f5e7 409 · f5e7 409 · d4d6 503 · f5e7 409 · d4d6 826 · f5e7 409 · f5e7 409 |
+| P7 Friedel, 1.Ba4+ | 8/8 | 8/8 | c2a4 180 · c2a4 180 · c2a4 180 · c2a4 180 · c2a4 180 · c2a4 180 · c2a4 180 · c2a4 180 |
+| P4 Salai, 1.f4 | 8/8 | 8/8 | f3f4 225 · f3f4 225 · f3f4 225 · f3f4 225 · f3f4 225 · f3f4 225 · f3f4 225 · f3f4 225 |
+| X1 Amann, 1.Qd8 | 8/8 | 6/8 | c7d8 130 · c7d8 130 · c7d8 130 · c7d8 130 · c7d8 130 · c7d8 130 · c7d8 130 · c7d8 130 |
+| X2 1.Nc6 | 8/8 | 6/8 | b8c6 -59 · b8c6 -59 · b8c6 -59 · b8c6 -59 · b8c6 -59 · b8c6 -59 · b8c6 -59 · b8c6 -59 |
+| X3 1.Rxh1 | 8/8 | 8/8 | h4h1 126 · h4h1 126 · h4h1 126 · h4h1 191 · h4h1 126 · h4h1 126 · h4h1 191 · h4h1 126 |
+| X4 Smyslov, 1.f6 | 0/8 | 0/8 | c6c7 148 · c6c7 148 · c6c7 148 · c6c7 148 · c6c7 148 · c6c7 132 · c6c7 68 · c6c7 132 |
+
+- Famous at 30 s: 11/12 (v4.7.0 in the same gate: 12), missed F10 f5e7 cp 409.
+- Famous at 5 s: 12/12 (v4.7.0 in the same gate: 9).
+- Match: not played (the candidate had already failed: P1 0/8 (baseline 8/8); P6 2/8 (baseline 8/8); studies total 66 < baseline 72; famous at 30 s: 11 < baseline 12).
+- Scale: slope 1.0063 over 24391 positions of `data/s1/gen_0.bin` (every 100th).
+- Bench: 128519 nodes, 413244 nps (v4.7.0 binary on the same host: 170599 nodes, 421232 nps).
+
+Candidates so far: `blend50`, `blend25`; the next remedy is being tried.
 
 <!-- auto:end -->
