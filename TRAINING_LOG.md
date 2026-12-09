@@ -4,10 +4,12 @@ Goal: fine-tune `aggro.nnue` on 200M self-play positions in six gated stages (10
 50M, 50M new positions). A stage is accepted only if it fails no test that v4.7.0 passes and
 solves no fewer puzzles than v4.7.0. Only AggroChess's own data is used.
 
-**Status: running the full plan.** Stage 0 found the plan would take about 7 days on this
-machine, over the 72-hour limit, and stopped to ask; the answer was to run all six stages here
-anyway, in a way that survives interruptions (see "How the run is organised"). The progress of
-every stage is in the generated part at the end of this file.
+**Status: stopped after Stage 1; `aggro.nnue` is still v4.7.0's net.** Stage 0 found the plan
+would take about 7 days on this machine, over the 72-hour limit, and stopped to ask; the answer
+was to run all six stages here anyway, in a way that survives interruptions (see "How the run is
+organised"). Stage 1 (10M positions) produced no net that passes the gates: the main run and all
+four remedies regressed on the 30 s studies, P1 above all. The plan stops there; see "Stage 1
+outcome" at the end. The record of every run is in the generated part before it.
 
 ## Machine
 
@@ -273,7 +275,7 @@ Quick-gate positions "solved every time" by v4.7.0 (in every 30 s run of every n
 
 v4.7.0 against itself with the match settings, 300 games (150 pairs; a check of the setup and of the noise, not a gate: the SPRT bar of every candidate is relative to v4.7.0 in its own games, and a 3000-game self-match would cost about 8 hours): 144 / 19 / 137, Elo +8.1 ± 34.8, LLR 0.42. Pairs (LL, LD, WL+DD, WD, WW): [25, 9, 79, 8, 29]. Games with a sacrifice: 299 and 299 of 300 (99.7% and 99.7%). Unusual endings (time, crash, illegal): 0.
 
-**Pipeline status** (2026-12-09 10:11 UTC): 2026-12-09 10:11:31Z stage 1: every remedy failed; stopping with the last accepted net
+**Pipeline status** (2026-12-09 10:15 UTC): 2026-12-09 10:11:31Z stage 1: every remedy failed; stopping with the last accepted net
 
 ## Stage 1: 10,000,000 new positions
 
@@ -361,3 +363,49 @@ v4.7.0 against itself with the match settings, 300 games (150 pairs; a check of 
 **Decision: stopped.** Every candidate of this stage failed (above); `aggro.nnue` stays the last accepted net.
 
 <!-- auto:end -->
+
+## Stage 1 outcome: what regressed
+
+No candidate passed. Eight nets were tested (each listed in full above); the result is the
+v4.7.0 net unchanged, as the plan provides.
+
+| Candidate | How it was made | Gate | Below v4.7.0 (which solved these every time) |
+|---|---|---|---|
+| `main` epoch 1 | lr 1e-4, 1 epoch (val loss 0.011117) | quick: fail | P4, X3 |
+| `main` epoch 2 | lr 1e-4, 2 epochs (0.010842) | quick: fail | P1, X3 |
+| `blend50` | parent + epoch 4 (0.010727), half each | full: fail | test `hash_option_sets_the_table_size`; P1 0/8, P4 0/8, X1 0/8 (v4.7.0 5/8), X3 6/8; studies 54 vs 75 |
+| `blend25` | 75% parent, 25% epoch 4 | full: fail | P1 0/8, P6 2/8; studies 66 vs 72; famous at 30 s 11 vs 12 (F10) |
+| `half` epoch 1, 2 | lr 5e-5, 2 epochs (0.011392, 0.011330) | quick: fail, fail | P1, P4; P1, P4 |
+| `anchor` epoch 1, 2 | the same plus 383,686 anchor positions from the puzzle trees | quick: fail, fail | P1, F10; P1, P6, P4, X3 |
+
+Every miss was checked against v4.7.0 on the same host right after (quick gates) or in the same
+gate (full gates): v4.7.0 solved every one of them. So these are the nets, not the host.
+
+- **P1 (Plaskett, 1.Nf6+)** is lost by 7 of the 8 candidates, among them the 25% blend, whose
+  static evaluations differ from v4.7.0's by a few centipawns. The candidates play 1.d8=Q or
+  1.Ne3 with a losing score in all of their runs; v4.7.0 plays 1.Nf6+ (+4.4 to +5.0) in all of
+  its runs, in every measurement so far.
+- **P4 (Salai, 1.f4)** is lost by 5 candidates, **X3 (1.Rxh1)** by 4, **P6 (1.Rd6+)** by 2.
+- **Static evaluations hardly move.** The net's own score of the studies' start positions and
+  the positions after the key move and after the move played instead:
+
+  | Position | v4.7.0 | main e2 | main e4 | half e2 | anchor e2 | blend25 |
+  |---|---|---|---|---|---|---|
+  | P1 start | -339 | -367 | -342 | -355 | -349 | -343 |
+  | P1 after 1.Nf6+ | 210 | 231 | 266 | 234 | 220 | 213 |
+  | P1 after 1.d8=Q | -678 | -612 | -579 | -644 | -659 | -675 |
+  | P4 after 1.f4 | -274 | -256 | -235 | -266 | -266 | -271 |
+  | X3 after 1.Rxh1 | 481 | 415 | 403 | 458 | 464 | 473 |
+
+  The studies are won or lost by the 30 s search, 13+ plies deep, and that tips with small
+  changes anywhere in the tree. Fine-tuning moves the net in the direction of its own games,
+  and in that direction these positions tip the wrong way, even a quarter of the way along.
+- **What held:** scale (slope 0.998 and 1.006), tests except the one above, Penrose (8/8), and
+  the famous positions at 5 s (the 25% blend solved 12 of 12, v4.7.0 9 in the same gate).
+  Validation loss fell from 0.01112 to 0.01073 over the main run's four epochs. No match was
+  played: every candidate had failed before it.
+- **One test** depends on the net: `hash_option_sets_the_table_size` wants a depth-12 search
+  with a 1 MB hash to fill more than 800 per mille of it; with the 50% blend it filled 772.
+
+Time used: Stage 1's datagen 7.4 h (three segments: the driver was restarted once to load
+fixed gate code, and the container restarted once), the rest 1.8 h.
