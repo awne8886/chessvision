@@ -55,7 +55,8 @@ def baseline_section():
             r = b[key]
             n = sum(x["st"] == "OK" for x in r.values())
             out.append(f"Famous at {t}: **{n}/12** — " + ", ".join(f"{p} {'✓' if x['st'] == 'OK' else '✗'} {x['mv']} {short(x['score'])}".strip() for p, x in r.items()) + "\n")
-        out.append("Quick-gate positions \"solved every time\" by the baseline: " + ", ".join(pipeline.must_solve()) + ".\n")
+        out.append("Quick-gate positions \"solved every time\" by v4.7.0 (in every 30 s run of every no-book measurement "
+                   "so far, this one and the v4.7.0 runs inside each full gate): " + ", ".join(pipeline.must_solve()) + ".\n")
     cal = jl(os.path.join(NETS, "s0", "match_cal", "result.json"))
     if cal:
         out.append("### Calibration self-match\n")
@@ -78,6 +79,8 @@ def train_section(n, tag, tr):
         qs = "not run" if q is None else q["verdict"]
         if q and q["misses"]:
             qs += " (missed " + ", ".join(f"{p} {q['positions'].get(p, {}).get('mv', '?')}" for p in q["misses"]) + ")"
+        if q and q.get("base_missed"):
+            qs += " (also missed " + ", ".join(q["base_missed"]) + ", which v4.7.0 missed too when rerun on the same host: not counted)"
         if q:
             qs += f"; tests {'pass' if q['tests']['ok'] else 'FAIL'}"
         out.append(f"| {e['epoch']} | {e['train']:.6f} | {e['val']:.6f} | {qs} |")
@@ -89,18 +92,20 @@ def gate_section(n, res):
     c = res["checks"]
     out = [f"**Full gate `{res['name']}`** (`{res['nnue']}`): **{'PASS' if res['pass'] else 'FAIL'}**"
            + ("" if res["pass"] else " — " + "; ".join(res["reasons"])) + "\n"]
-    tf, ts = c.get("tests_fast"), c.get("tests_slow")
-    if tf:
-        out.append(f"- Tests: fast {'pass' if tf['ok'] else 'FAIL ' + ', '.join(tf['failed'])}, slow "
-                   f"{'pass' if ts and ts['ok'] else 'FAIL ' + ', '.join(ts['failed']) if ts else 'not run'}.")
+    for kind in ("fast", "slow"):
+        t, bt = c.get(f"tests_{kind}"), c.get(f"tests_{kind}_base")
+        if t:
+            out.append(f"- Tests ({kind}{', AGGRO_SLOW_TESTS=1' if kind == 'slow' else ''}): "
+                       + ("pass" if t["ok"] else "failed " + (", ".join(t["failed"]) or "(cargo error)"))
+                       + (f"; v4.7.0's net in the same run: {'pass' if bt['ok'] else 'failed ' + ', '.join(bt['failed'])}" if bt else "") + ".")
     st = c.get("studies")
     if st:
-        out.append(f"- Studies: **{st['total']}** (baseline {st['base_total']}).\n")
-        out.append("| Position | Solved | Baseline | Runs |")
+        out.append(f"- Studies: **{st['total']}** (v4.7.0 in the same gate: {st['base_total']}).\n")
+        out.append("| Position | Solved | v4.7.0 | Candidate runs |")
         out.append("|---|---|---|---|")
         for r in st["rows"]:
             if r.get("fortress"):
-                out.append(f"| {r['pid']} {NAMES.get(r['pid'], '')} | {'draw' if r['ok'] else 'NOT a draw'} | draw | {' '.join(short(s) for s in r['scores'])} (baseline {' '.join(short(s) for s in r['base_scores'])}) |")
+                out.append(f"| {r['pid']} {NAMES.get(r['pid'], '')} | {'draw' if r['ok'] else 'NOT a draw'} | draw | {' '.join(short(s) for s in r['scores'])} (v4.7.0: {' '.join(short(s) for s in r['base_scores'])}) |")
             else:
                 out.append(f"| {r['pid']} {NAMES.get(r['pid'], '')} | {r['solved']}/8{'' if r['ok'] else ' ✗'} | {r['base']}/8 | {' · '.join(short(x) for x in r['runs'])} |")
         out.append("")
@@ -121,7 +126,9 @@ def gate_section(n, res):
     if "scale" in c:
         out.append(f"- Scale: slope {c['scale']['slope']:.4f} over {c['scale']['n']} positions of `data/s1/gen_0.bin` (every 100th).")
     if "bench" in c:
-        out.append(f"- Bench: {c['bench']['nodes']} nodes.")
+        bb = c.get("bench_base")
+        out.append(f"- Bench: {c['bench']['nodes']} nodes, {c['bench']['nps']} nps"
+                   + (f" (v4.7.0 binary on the same host: {bb['nodes']} nodes, {bb['nps']} nps)" if bb else "") + ".")
     out.append("")
     return out
 

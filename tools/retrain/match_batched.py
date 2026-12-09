@@ -103,7 +103,8 @@ def tally(batch_files):
             w += cp == 1.0; d += cp == 0.5; l += cp == 0.0
             rounds.setdefault(g.headers["Round"], []).append(cp)
             term = g.headers.get("Termination", "")
-            end = g.end().comment or ""
+            node = g.end()  # python-chess 2 keeps a list of comments, 1.x one string
+            end = " ".join(node.comments) if hasattr(node, "comments") else (node.comment or "")
             if re.search(r"time|illegal|crash|disconnect|stall|forfeit", term + " " + end, re.I):
                 odd.append(f"{os.path.basename(bf)} round {g.headers['Round']}: {res} {term} {end}".strip())
             s = sac_count.count(g)

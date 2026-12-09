@@ -161,6 +161,22 @@ def epd_full(engine, d, env):
     return epd_tables(d)
 
 
+def epd_full_pair(d_cand, d_base):
+    """The candidate (built in) and v4.7.0 side by side in one pool of 3 processes, jobs alternating,
+    so that both are measured under the same conditions. A restart can put the container on a
+    host of a different speed, and the 30 s studies follow the speed (Stage 0 found X3 at 0/8 on
+    one host and 8/8 on the next), so the bar for a candidate is v4.7.0 measured in the same gate."""
+    os.makedirs(d_cand, exist_ok=True)
+    os.makedirs(d_base, exist_ok=True)
+    jobs = []
+    for name, ms, files in FULL_JOBS:
+        jobs.append((ENG, ms, files, os.path.join(d_cand, name + ".txt"), env_without_net()))
+        jobs.append((BASE_ENG, ms, files, os.path.join(d_base, name + ".txt"), env_without_net()))
+    with ThreadPoolExecutor(PAR) as ex:
+        list(ex.map(lambda j: epd_job(*j), jobs))
+    return epd_tables(d_cand), epd_tables(d_base)
+
+
 def epd_tables(d):
     studies, f30, f5 = {}, {}, {}
     for i in range(1, 9):
@@ -179,13 +195,39 @@ def baseline_tables():
     return epd_tables(os.path.join(NETS, "s0", "gate_nobook", "epd"))
 
 
+def baseline_dirs():
+    """Every complete no-book measurement of v4.7.0: Stage 0's and the one in each full gate."""
+    ds = [os.path.join(NETS, "s0", "gate_nobook", "epd")] + sorted(glob.glob(os.path.join(NETS, "s*", "fg_*", "epd_base")))
+    return [d for d in ds if all(os.path.exists(os.path.join(d, j[0] + ".txt")) for j in FULL_JOBS)]
+
+
 def must_solve():
-    """Positions the baseline solves every time: studies at 8/8, famous solved in every no-book 30 s run."""
-    b = baseline_tables()
-    st = [p for p, l in b["studies"].items() if l[0]["st"] != "----" and solved(l) == len(l)]
-    fam_runs = [b["f30"]] + [parse_epd(p) for p in sorted(glob.glob(os.path.join(NETS, "s0", "nobook", "f30*.txt")))]
-    fam = [p for p in b["f30"] if all(r.get(p, {}).get("st") == "OK" for r in fam_runs)]
+    """Positions v4.7.0 solves every time: studies solved in every 30 s run and famous positions
+    solved in every 30 s run, over all its no-book measurements so far."""
+    study_runs, fam_runs = {}, [parse_epd(p) for p in sorted(glob.glob(os.path.join(NETS, "s0", "nobook", "f30*.txt")))]
+    for d in baseline_dirs():
+        t = epd_tables(d)
+        for pid, l in t["studies"].items():
+            study_runs.setdefault(pid, []).extend(l)
+        fam_runs.append(t["f30"])
+    st = [p for p, l in study_runs.items() if l[0]["st"] != "----" and solved(l) == len(l)]
+    fam = [p for p in fam_runs[-1] if all(r.get(p, {}).get("st") == "OK" for r in fam_runs)]
+    # v4.7.0's reruns in quick gates (below) of positions a checkpoint missed
+    for f in glob.glob(os.path.join(NETS, "s*", "*", "qg_e*", "base_check.txt")):
+        missed = [p for p, r in parse_epd(f).items() if r["st"] != "OK"]
+        st, fam = [p for p in st if p not in missed], [p for p in fam if p not in missed]
     return st + fam
+
+
+def epd_lines(pids):
+    """The EPD lines of the given positions, from the gate files."""
+    out = []
+    for f in PUZ + FAM:
+        for l in open(f):
+            m = re.search(r'id "([^"]+)";', l)
+            if m and m.group(1) in pids:
+                out.append(l if l.endswith("\n") else l + "\n")
+    return out
 
 
 # ---------------------------------------------------------------- Stage 0 extras
@@ -361,6 +403,28 @@ def quick_gate(ckpt, qdir):
         res.update(parse_epd(os.path.join(qdir, j + ".txt")))
     must = must_solve()
     misses = [p for p in must if res.get(p, {}).get("st") != "OK"]
+    base_missed = []
+    if misses and tests["ok"]:
+        # is it the net or the host? v4.7.0 on the same positions, here and now (3 processes, 1 thread each)
+        bc = os.path.join(qdir, "base_check.txt")
+        if not (os.path.exists(bc) and re.search(r"^solved \d+/\d+", open(bc).read(), re.M)):
+            lines = epd_lines(misses)
+            parts = [lines[k::PAR] for k in range(PAR) if lines[k::PAR]]
+            files = []
+            for k, part in enumerate(parts):
+                f = os.path.join(qdir, f"base_check_{k}.epd")
+                open(f, "w").writelines(part)
+                files.append(f)
+            with ThreadPoolExecutor(PAR) as ex:
+                outs = list(ex.map(lambda k: epd_job(BASE_ENG, MS30, [files[k]], os.path.join(qdir, f"base_check_{k}.txt"), env_without_net()),
+                                   range(len(files))))
+            with open(bc + ".tmp", "w") as f:
+                for o in outs:
+                    f.write("".join(l for l in open(o) if not l.startswith("solved ")))
+                f.write(f"solved {sum(r['st'] == 'OK' for o in outs for r in parse_epd(o).values())}/{len(lines)}\n")
+            os.replace(bc + ".tmp", bc)
+        base_missed = [p for p, r in parse_epd(bc).items() if r["st"] != "OK"]
+        misses = [p for p in misses if p not in base_missed]
     retries = {}
     verdict = "pass"
     if not tests["ok"]:
@@ -379,7 +443,7 @@ def quick_gate(ckpt, qdir):
         verdict = f"pass (warning: {p} missed once, solved in both reruns)" if all(r["st"] == "OK" for r in retries[p]) \
             else f"fail: {p} missed and missed again in a rerun"
     out = {"ckpt": os.path.relpath(ckpt, ROOT), "tests": tests, "positions": res, "misses": misses, "retries": retries,
-           "verdict": verdict, "pass": verdict.startswith("pass")}
+           "base_missed": base_missed, "verdict": verdict, "pass": verdict.startswith("pass")}
     jsave(done, out)
     log(f"quick gate {os.path.relpath(ckpt, ROOT)}: {verdict}")
     return out
@@ -428,11 +492,19 @@ def full_gate(n, name, cand_nnue, cand_f32):
             jsave(p, t)
         checks[f"tests_{kind}"] = t
         if not t["ok"]:
-            reasons.append(f"{kind} tests failed: {', '.join(t['failed']) or 'cargo test error'}")
+            # does v4.7.0's net fail the same tests here and now (a time-limited test on a slow host)?
+            bp = os.path.join(g, f"tests_{kind}_base.json")
+            bt = jload(bp)
+            if bt is None:
+                bt = cargo_test(os.path.join(g, f"tests_{kind}_base.log"), env_without_net(AGGRO_NET=BASE_NET, **extra))
+                jsave(bp, bt)
+            checks[f"tests_{kind}_base"] = bt
+            added = [x for x in t["failed"] if x not in bt["failed"]] or ([] if t["failed"] or not bt["ok"] else ["cargo test error"])
+            if added:
+                reasons.append(f"{kind} tests failed: {', '.join(added)}")
 
     # 2-3. studies and famous (no Polyglot book, as the baseline)
-    tb = epd_full(ENG, os.path.join(g, "epd"), env)
-    base = baseline_tables()
+    tb, base = epd_full_pair(os.path.join(g, "epd"), os.path.join(g, "epd_base"))
     rows, tot, btot = [], 0, 0
     for pid, bl in base["studies"].items():
         cl = tb["studies"].get(pid, [])
@@ -480,6 +552,9 @@ def full_gate(n, name, cand_nnue, cand_f32):
     r = subprocess.run([ENG, "bench"], capture_output=True, text=True, env=env)
     m = re.search(r"(\d+) nodes (\d+) nps", r.stdout + r.stderr)
     checks["bench"] = {"ok": r.returncode == 0 and bool(m), "nodes": int(m.group(1)) if m else None, "nps": int(m.group(2)) if m else None}
+    rb = subprocess.run([BASE_ENG, "bench"], capture_output=True, text=True, env=env)
+    mb = re.search(r"(\d+) nodes (\d+) nps", rb.stdout + rb.stderr)
+    checks["bench_base"] = {"nodes": int(mb.group(1)) if mb else None, "nps": int(mb.group(2)) if mb else None}  # the host's speed
     if not checks["bench"]["ok"]:
         reasons.append("bench did not run")
 
@@ -535,9 +610,9 @@ def commit_stage(n, res):
     st = c["studies"]
     mt = c.get("match", {})
     msg = (f"Stage {n} accepted: aggro.nnue fine-tuned on {sum(STAGES[k] for k in range(1, n + 1)) // 1_000_000}M positions ({res['name']})\n\n"
-           f"Gate: tests fast and slow pass; studies {st['total']}/{8 * len([r for r in st['rows'] if 'solved' in r])} "
-           f"(baseline {st['base_total']}); famous {c['f30']['solved']}/12 at 30 s (baseline {c['f30']['base']}), "
-           f"{c['f5']['solved']}/12 at 5 s (baseline {c['f5']['base']}); match vs v4.7.0 {mt.get('W')}/{mt.get('D')}/{mt.get('L')}, "
+           f"Gate: no test failure new against v4.7.0 (fast and slow); studies {st['total']}/{8 * len([r for r in st['rows'] if 'solved' in r])} "
+           f"(v4.7.0 in the same gate {st['base_total']}); famous {c['f30']['solved']}/12 at 30 s (v4.7.0 {c['f30']['base']}), "
+           f"{c['f5']['solved']}/12 at 5 s (v4.7.0 {c['f5']['base']}); match vs v4.7.0 {mt.get('W')}/{mt.get('D')}/{mt.get('L')}, "
            f"Elo {mt.get('elo', 0):+.1f} +/- {mt.get('elo_err', 0):.1f}, {mt.get('decision')}; sacrifices "
            f"{mt.get('sac_rate', {}).get('cand', 0):.1f}% vs {mt.get('sac_rate', {}).get('base', 0):.1f}%; "
            f"scale {c['scale']['slope']:.3f}; bench {c['bench']['nodes']}.\n\n"

@@ -210,6 +210,19 @@ Choices made where the plan left room (the same for the baseline and every candi
   the book does not reach) starts the engine in a directory without `ph-gambitbook.bin`, so F2
   is decided by the search rather than a random book pick. The baseline was measured again that
   way for the bar. `tools/epd_run.py` is unchanged.
+- **v4.7.0 is measured again in every full gate, next to the candidate.** The container's
+  host changes when the session is reclaimed, and the 30 s studies follow the host's speed:
+  the same v4.7.0 binary, no book either way on these positions, solved X3 in 0 of 8 runs
+  before the restart of 8 December and in 8 of 8 after it (P1b 8→7, X1 8→7; bench measured
+  460k–651k nps across sessions on the same CPU model). A bar from another host could
+  fail a good net or pass a bad one. So the full gate runs the 88 study runs and the famous
+  runs for the candidate (built in) and for `nets/s0/aggro_chess` in one pool of 3 processes,
+  jobs alternating, and compares them; both are logged, with both bench speeds. A test that
+  fails counts only if v4.7.0's net, run on the same host right after, passes it. The quick
+  gate's "solved every time" list uses every v4.7.0 measurement so far (Stage 0's and each
+  full gate's), so it can only get shorter; and when a checkpoint misses one of them, v4.7.0
+  is run on that position on the same host right away, and a position v4.7.0 misses too is not
+  counted against the checkpoint (it is then no longer "solved every time").
 - **Penrose's fortress** keeps the baseline's verdict when all 8 runs score within ±50 cp (the
   baseline: 0 in every run).
 - **The match** is played in batches of 25 openings, and the SPRT (computed as fastchess does:
@@ -230,6 +243,40 @@ Choices made where the plan left room (the same for the baseline and every candi
 <!-- auto:begin -->
 ## Stage 0, after the go-ahead
 
-**Pipeline status** (2026-12-08 23:53 UTC): 2026-12-08 23:50:46Z stage 0: baseline EPD gate without the Polyglot book
+### The bar, measured without the Polyglot book
+
+All EPD runs of the gates (baseline and candidates alike) start the engine in a directory without `ph-gambitbook.bin`, so F2 is decided by the search instead of a random book pick (see "Findings" above). `tools/epd_run.py` itself is unchanged. v4.7.0 measured that way, 3 processes of 1 thread, nothing else running:
+
+| Position | Solved | run 1 | run 2 | run 3 | run 4 | run 5 | run 6 | run 7 | run 8 |
+|---|---|---|---|---|---|---|---|---|---|
+| P1 Plaskett, 1.Nf6+ | 8/8 | g4f6 445 | g4f6 496 | g4f6 481 | g4f6 469 | g4f6 475 | g4f6 442 | g4f6 486 | g4f6 449 |
+| P1b Plaskett, 3.Bc2+ | 7/8 | d1c2 365 | d1c2 408 | d1c2 349 | d1c2 362 | d1c2 385 | d1c2 435 | h5f4 -547 | d1c2 399 |
+| P2 Topalov-Shirov, ...Bh3 | 8/8 | f5h3 223 | f5h3 223 | f5h3 223 | f5h3 223 | f5h3 223 | f5h3 223 | f5h3 223 | f5h3 223 |
+| P3 Asauskas-Malisauskas, Qf6+ | 8/8 | f3f6 830 | f3f6 830 | f3f6 830 | f3f6 830 | f3f6 830 | f3f6 830 | f3f6 830 | f3f6 830 |
+| P5 Penrose (fortress) | draw 8/8 | e2d1 0 | e2d1 0 | e2d1 0 | e2d1 0 | e2d1 0 | e2d1 0 | e2d1 0 | e2d1 0 |
+| P6 Weird Check, 1.Rd6+ | 8/8 | d4d6 686 | d4d6 629 | d4d6 697 | d4d6 629 | d4d6 629 | d4d6 629 | d4d6 661 | d4d6 578 |
+| P7 Friedel, 1.Ba4+ | 8/8 | c2a4 180 | c2a4 180 | c2a4 180 | c2a4 180 | c2a4 180 | c2a4 180 | c2a4 180 | c2a4 180 |
+| P4 Salai, 1.f4 | 8/8 | f3f4 298 | f3f4 298 | f3f4 298 | f3f4 298 | f3f4 298 | f3f4 298 | f3f4 298 | f3f4 298 |
+| X1 Amann, 1.Qd8 | 7/8 | c7d8 130 | c7d8 130 | c7d8 130 | c7d8 130 | c7d7 -38 | c7d8 130 | c7d8 130 | c7d8 130 |
+| X2 1.Nc6 | 8/8 | b8c6 -50 | b8c6 -50 | b8c6 -50 | b8c6 -50 | b8c6 -50 | b8c6 -50 | b8c6 -50 | b8c6 -50 |
+| X3 1.Rxh1 | 8/8 | h4h1 199 | h4h1 199 | h4h1 199 | h4h1 199 | h4h1 199 | h4h1 199 | h4h1 199 | h4h1 199 |
+| X4 Smyslov, 1.f6 | 0/8 | c6c7 155 | c6c7 155 | c6c7 155 | c6c7 155 | c6c7 155 | c6c7 155 | c6c7 155 | c6c7 155 |
+| **Total** | **78 / 88** | | | | | | | | |
+
+Famous at 30 s: **12/12** — F1 ✓ c2c3, F2 ✓ c4f7 551, F3 ✓ b2b4, F4 ✓ c3b5 525, F5 ✓ d1d7 1120, F6 ✓ b6a4 247, F7 ✓ e1e7 1004, F8 ✓ d3h7 125, F9 ✓ f3f6 830, F10 ✓ d4d6 671, F11 ✓ d1d4 152, F12 ✓ g4e6 242
+
+Famous at 5 s: **11/12** — F1 ✓ c2c3, F2 ✓ c4f7 661, F3 ✓ b2b4, F4 ✓ c3b5 491, F5 ✓ d1d7 1056, F6 ✓ b6a4 202, F7 ✓ e1e7 955, F8 ✓ d3h7 438, F9 ✗ f3f4 320, F10 ✓ d4d6 819, F11 ✓ d1d4 229, F12 ✓ g4e6 184
+
+Quick-gate positions "solved every time" by v4.7.0 (in every 30 s run of every no-book measurement so far, this one and the v4.7.0 runs inside each full gate): P1, P2, P3, P6, P7, P4, X2, X3, F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12.
+
+### Calibration self-match
+
+v4.7.0 against itself with the match settings, 300 games (150 pairs; a check of the setup and of the noise, not a gate: the SPRT bar of every candidate is relative to v4.7.0 in its own games, and a 3000-game self-match would cost about 8 hours): 144 / 19 / 137, Elo +8.1 ± 34.8, LLR 0.42. Pairs (LL, LD, WL+DD, WD, WW): [25, 9, 79, 8, 29]. Games with a sacrifice: 299 and 299 of 300 (99.7% and 99.7%). Unusual endings (time, crash, illegal): 0.
+
+**Pipeline status** (2026-12-09 00:58 UTC): 2026-12-09 00:57:47Z stage 1: datagen segment 0, 10000000 more positions, seed 20261209100, 3000 nodes, parent nets/s0/aggro.nnue
+
+## Stage 1: 10,000,000 new positions
+
+**Data**: generating, 23,081 of 10,000,000 positions so far (seeds 20261209100).
 
 <!-- auto:end -->
