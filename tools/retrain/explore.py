@@ -11,6 +11,7 @@ pass the official quick gate and then the full gate, unchanged.
 
 usage: explore.py dense      dump denser puzzle trees (every 100th evaluated position)
        explore.py run        train and screen the variants, quick-gate the survivors
+       explore.py run2       round 2: more anchored variants, a wider screen
        explore.py gate <tag> <epoch>   the official full gate for one checkpoint (0: a blend)
        explore.py status
 """
@@ -106,9 +107,71 @@ VARIANTS = [
 BLENDS = [("blend10", "main", 4, 0.10), ("blend05", "main", 4, 0.05)]
 
 
+# round 2 (after x_anc30 e1 failed the full gate on X1 5/8 and famous at 5 s 11/12): heavier
+# anchoring, and a wider screen: also X1 and P2 at 30 s, and the famous positions at 5 s
+SCREEN2 = SCREEN + ["X1", "P2"]
+VARIANTS2 = [
+    ("anc30lo", 5e-5, 4, (f"anchor=1,rep=30@{P.ANCHORS}",)),
+    ("anc100", 1e-4, 4, (f"anchor=1,rep=100@{P.ANCHORS}",)),
+    ("anc30hi", 2e-4, 4, (f"anchor=1,rep=30@{P.ANCHORS}",)),
+    ("dense10", 1e-4, 4, (f"anchor=1,rep=10@{DENSE}",)),
+    ("dense10lo", 5e-5, 4, (f"anchor=1,rep=10@{DENSE}",)),
+    ("both", 1e-4, 4, (f"anchor=1,rep=30@{P.ANCHORS}", f"anchor=1,rep=3@{DENSE}")),
+]
+
+
+def screen2(nnue, d):
+    """SCREEN2 once each at 30 s and the famous positions at 5 s, in one pool of 3 processes."""
+    done = os.path.join(d, "screen.json")
+    if os.path.exists(done):
+        return P.jload(done)
+    os.makedirs(d, exist_ok=True)
+    lines = P.epd_lines(SCREEN2)
+    parts = [lines[k::P.PAR] for k in range(P.PAR)]
+    jobs = []
+    for k, part in enumerate(parts):
+        f = os.path.join(d, f"screen_{k}.epd")
+        open(f, "w").writelines(part)
+        jobs.append((P.MS30, [f], os.path.join(d, f"screen_{k}.txt")))
+    jobs.append((P.MS5, P.FAM, os.path.join(d, "f5.txt")))
+    env = P.env_without_net(AGGRO_NET=nnue)
+    with ThreadPoolExecutor(P.PAR) as ex:
+        list(ex.map(lambda j: P.epd_job(P.ENG, j[0], j[1], j[2], env), jobs))
+    res = {}
+    for _, _, o in jobs[:-1]:
+        res.update(P.parse_epd(o))
+    f5 = P.parse_epd(jobs[-1][2])
+    res["f5"] = {"st": "OK" if all(r["st"] == "OK" for r in f5.values()) else "MISS",
+                 "mv": f"{sum(r['st'] == 'OK' for r in f5.values())}/12", "score": ""}
+    P.jsave(done, res)
+    return res
+
+
+def passed2(s):
+    return s is not None and all(s.get(p, {}).get("st") == "OK" for p in SCREEN2) and int(s["f5"]["mv"].split("/")[0]) >= 11
+
+
+def run2():
+    for name, lr, epochs, extra in VARIANTS2:
+        tag = f"x_{name}"
+        tr = P.train(1, tag, PARENT, lr, epochs, extra)
+        for e in tr["epochs"]:
+            k = e["epoch"]
+            s = screen2(os.path.join(X, tag, f"cand.e{k}.nnue"), os.path.join(X, tag, f"scr_e{k}"))
+            log(f"{tag} e{k} (val {e['val']:.6f}): " + " ".join(f"{p} {s[p]['st'].strip()} {s[p]['mv']}" for p in SCREEN2 + ["f5"]))
+    for name, lr, epochs, extra in VARIANTS2:
+        tag = f"x_{name}"
+        for e in P.jload(os.path.join(X, tag, "train.json"))["epochs"]:
+            k = e["epoch"]
+            if passed2(P.jload(os.path.join(X, tag, f"scr_e{k}", "screen.json"))):
+                q = P.quick_gate(os.path.join(X, tag, f"cand.e{k}.nnue"), os.path.join(X, tag, f"qg_e{k}"))
+                log(f"{tag} e{k}: quick gate {q['verdict']}")
+    log("round 2 done")
+
+
 def summary():
     rows = []
-    for tag in [f"x_{v[0]}" for v in VARIANTS] + ["main"]:
+    for tag in [f"x_{v[0]}" for v in VARIANTS + VARIANTS2] + ["main"]:
         tr = P.jload(os.path.join(X, tag, "train.json"))
         if not tr:
             continue
@@ -184,4 +247,4 @@ def status():
 
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
-    {"dense": dense, "run": run, "status": status, "gate": gate}[cmd](*sys.argv[2:])
+    {"dense": dense, "run": run, "run2": run2, "status": status, "gate": gate}[cmd](*sys.argv[2:])
