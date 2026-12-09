@@ -275,7 +275,7 @@ Quick-gate positions "solved every time" by v4.7.0 (in every 30 s run of every n
 
 v4.7.0 against itself with the match settings, 300 games (150 pairs; a check of the setup and of the noise, not a gate: the SPRT bar of every candidate is relative to v4.7.0 in its own games, and a 3000-game self-match would cost about 8 hours): 144 / 19 / 137, Elo +8.1 ± 34.8, LLR 0.42. Pairs (LL, LD, WL+DD, WD, WW): [25, 9, 79, 8, 29]. Games with a sacrifice: 299 and 299 of 300 (99.7% and 99.7%). Unusual endings (time, crash, illegal): 0.
 
-**Pipeline status** (2026-12-09 17:46 UTC): 2026-12-09 17:46:35Z explore: round 2 done
+**Pipeline status** (2026-12-09 18:21 UTC): 2026-12-09 18:20:43Z explore: x_both_e4: full gate FAIL: X1 4/8 (baseline 7/8)
 
 ## Stage 1: 10,000,000 new positions
 
@@ -306,7 +306,7 @@ v4.7.0 against itself with the match settings, 300 games (150 pairs; a check of 
 | 1 | 0.011006 | 0.010909 | fail: missed P1, F10 (missed P1 d7d8q, F10 d4c4); tests pass |
 | 2 | 0.010795 | 0.010851 | fail: missed P1, P6, P4, X3 (missed P1 d7d8q, P6 d4c4, P4 e8d7, X3 h4b4); tests pass |
 
-**Outside the plan** (asked for after every remedy failed; `tools/retrain/explore.py`): more candidates trained on the same data from v4.7.0's net, each first screened once at 30 s on the five positions the plan's candidates lost (P1, P4, X3, P6, F10); those that solve all five go through the official quick gate, and those that pass it through the full gate, both unchanged. Round 2 (the last six variants, after `x_anc30` e1 failed the full gate on X1 and on famous at 5 s) screens X1 and P2 too, and the famous positions once at 5 s (at least 11 of 12 to go on).
+**Outside the plan** (asked for after every remedy failed; `tools/retrain/explore.py`): more candidates trained on the same data from v4.7.0's net, each first screened once at 30 s on the five positions the plan's candidates lost (P1, P4, X3, P6, F10); those that solve all five go through the official quick gate, and those that pass it through the full gate, both unchanged. Round 2 (the last six variants, after `x_anc30` e1 failed the full gate on X1 and on famous at 5 s) screens X1 and P2 too, and the famous positions once at 5 s (at least 11 of 12 to go on). Round 3 (`x_x1*`, after `x_both` e4 failed the full gate on X1 alone) adds v4.7.0's tree of X1, ten times denser, to `x_both`'s anchors, and screens X1 a second time (X1b).
 
 | Candidate | How | Val loss | Screen (✗ = missed, with the move played) | Quick gate |
 |---|---|---|---|---|
@@ -449,6 +449,33 @@ Validation losses are comparable only between runs on the same files (the anchor
 - Match: not played (the candidate had already failed: X1 5/8 (baseline 7/8); famous at 5 s: 11 < baseline 12).
 - Scale: slope 0.9880 over 24391 positions of `data/s1/gen_0.bin` (every 100th).
 - Bench: 148722 nodes, 578684 nps (v4.7.0 binary on the same host: 170599 nodes, 592357 nps).
+
+**Full gate `x_both_e4`** (`nets/s1/x_both/cand.e4.nnue`): **FAIL** — X1 4/8 (baseline 7/8)
+
+- Tests (fast): pass.
+- Tests (slow, AGGRO_SLOW_TESTS=1): pass.
+- Studies: **76** (v4.7.0 in the same gate: 72).
+
+| Position | Solved | v4.7.0 | Candidate runs |
+|---|---|---|---|
+| P1 Plaskett, 1.Nf6+ | 8/8 | 8/8 | g4f6 402 · g4f6 539 · g4f6 433 · g4f6 492 · g4f6 417 · g4f6 408 · g4f6 387 · g4f6 435 |
+| P1b Plaskett, 3.Bc2+ | 8/8 | 8/8 | d1c2 384 · d1c2 384 · d1c2 401 · d1c2 384 · d1c2 384 · d1c2 384 · d1c2 384 · d1c2 384 |
+| P2 Topalov-Shirov, ...Bh3 | 8/8 | 8/8 | f5h3 258 · f5h3 256 · f5h3 256 · f5h3 258 · f5h3 258 · f5h3 262 · f5h3 262 · f5h3 262 |
+| P3 Asauskas-Malisauskas, Qf6+ | 8/8 | 8/8 | f3f6 846 · f3f6 762 · f3f6 840 · f3f6 823 · f3f6 862 · f3f6 855 · f3f6 782 · f3f6 846 |
+| P5 Penrose (fortress) | draw 8/8 | draw 8/8 | 0 0 0 0 0 0 0 0 (v4.7.0: 0 0 0 0 0 0 0 0) |
+| P6 Weird Check, 1.Rd6+ | 8/8 | 8/8 | d4d6 563 · d4d6 563 · d4d6 490 · d4d6 563 · d4d6 563 · d4d6 563 · d4d6 573 · d4d6 563 |
+| P7 Friedel, 1.Ba4+ | 8/8 | 8/8 | c2a4 180 · c2a4 180 · c2a4 180 · c2a4 180 · c2a4 180 · c2a4 180 · c2a4 180 · c2a4 180 |
+| P4 Salai, 1.f4 | 8/8 | 8/8 | f3f4 317 · f3f4 317 · f3f4 317 · f3f4 317 · f3f4 317 · f3f4 317 · f3f4 317 · f3f4 317 |
+| X1 Amann, 1.Qd8 | 4/8 ✗ | 7/8 | c7d7 -38 · c7d8 431 · c7d8 389 · c7d8 389 · c7d7 -38 · c7d8 389 · c7d7 -38 · c7d7 -38 |
+| X2 1.Nc6 | 8/8 | 8/8 | b8c6 -50 · b8c6 -50 · b8c6 -50 · b8c6 -50 · b8c6 -50 · b8c6 -50 · b8c6 -50 · b8c6 -50 |
+| X3 1.Rxh1 | 8/8 | 1/8 | h4h1 189 · h4h1 174 · h4h1 -114 · h4h1 174 · h4h1 180 · h4h1 174 · h4h1 174 · h4h1 174 |
+| X4 Smyslov, 1.f6 | 0/8 | 0/8 | c6c7 52 · c6c7 52 · c6c7 52 · c6c7 52 · c6c7 52 · c6c7 52 · c6c7 52 · c6c7 52 |
+
+- Famous at 30 s: 12/12 (v4.7.0 in the same gate: 12).
+- Famous at 5 s: 12/12 (v4.7.0 in the same gate: 12).
+- Match: not played (the candidate had already failed: X1 4/8 (baseline 7/8)).
+- Scale: slope 0.9845 over 24391 positions of `data/s1/gen_0.bin` (every 100th).
+- Bench: 173072 nodes, 461525 nps (v4.7.0 binary on the same host: 170599 nodes, 506228 nps).
 
 **Decision: stopped.** Every candidate of this stage failed (above); `aggro.nnue` stays the last accepted net.
 

@@ -12,6 +12,7 @@ pass the official quick gate and then the full gate, unchanged.
 usage: explore.py dense      dump denser puzzle trees (every 100th evaluated position)
        explore.py run        train and screen the variants, quick-gate the survivors
        explore.py run2       round 2: more anchored variants, a wider screen
+       explore.py run3       round 3: denser anchors of X1's tree, X1 screened twice
        explore.py gate <tag> <epoch>   the official full gate for one checkpoint (0: a blend)
        explore.py status
 """
@@ -169,9 +170,81 @@ def run2():
     log("round 2 done")
 
 
+# round 3 (after x_both e4 failed the full gate on X1 alone, 4/8 against v4.7.0's 7/8, with the
+# studies total 76 against 72): v4.7.0's tree of X1 much denser (every 10th evaluated position,
+# two 30 s runs) as extra anchors on top of x_both's, and X1 screened twice
+FOCUS = os.path.join(P.NETS, "s0", "trees_x1.bin")
+VARIANTS3 = [
+    ("x1a", 1e-4, 4, (f"anchor=1,rep=30@{P.ANCHORS}", f"anchor=1,rep=3@{DENSE}", f"anchor=1,rep=1@{FOCUS}")),
+    ("x1b", 1e-4, 4, (f"anchor=1,rep=30@{P.ANCHORS}", f"anchor=1,rep=3@{DENSE}", f"anchor=1,rep=3@{FOCUS}")),
+    ("x1c", 5e-5, 4, (f"anchor=1,rep=30@{P.ANCHORS}", f"anchor=1,rep=3@{DENSE}", f"anchor=1,rep=3@{FOCUS}")),
+    ("x1d", 2e-4, 4, (f"anchor=1,rep=30@{P.ANCHORS}", f"anchor=1,rep=3@{DENSE}", f"anchor=1,rep=3@{FOCUS}")),
+]
+
+
+def focus_dump():
+    if os.path.exists(FOCUS):
+        return
+    d = os.path.join(P.NETS, "s0", "trees_x1")
+    os.makedirs(d, exist_ok=True)
+    epd = os.path.join(d, "x1.epd")
+    open(epd, "w").writelines(P.epd_lines(["X1"]))
+
+    def one(k):
+        fen = os.path.join(d, f"run{k}.fen")
+        if os.path.exists(fen) and os.path.exists(os.path.join(d, f"run{k}.txt")):
+            return
+        if os.path.exists(fen):
+            os.remove(fen)
+        P.epd_job(P.BASE_ENG, P.MS30, [epd], os.path.join(d, f"run{k}.txt"), P.env_without_net(AGGRO_EVALDUMP=fen, AGGRO_EVALDUMP_N="10"))
+    log("dumping v4.7.0's tree of X1 (every 10th evaluated position, two 30 s runs, no book)")
+    with ThreadPoolExecutor(2) as ex:
+        list(ex.map(one, (1, 2)))
+    allf = os.path.join(d, "trees_x1.fen")
+    with open(allf, "w") as o:
+        for k in (1, 2):
+            for l in open(os.path.join(d, f"run{k}.fen")):
+                o.write(l.rstrip("\n") + ";0\n")
+    subprocess.run([P.BASE_ENG, "packfens", allf, FOCUS + ".tmp"], check=True, capture_output=True)
+    os.replace(FOCUS + ".tmp", FOCUS)
+    log(f"X1 trees: {os.path.getsize(FOCUS) // 32:,} positions")
+
+
+def screen3(nnue, d):
+    """screen2, and X1 a second time (both must be solved)."""
+    s = screen2(nnue, d)
+    if "X1b" not in s:
+        f = os.path.join(d, "x1b.epd")
+        open(f, "w").writelines(P.epd_lines(["X1"]))
+        o = P.epd_job(P.ENG, P.MS30, [f], os.path.join(d, "x1b.txt"), P.env_without_net(AGGRO_NET=nnue))
+        s["X1b"] = P.parse_epd(o)["X1"]
+        P.jsave(os.path.join(d, "screen.json"), s)
+    return s
+
+
+def run3():
+    focus_dump()
+    for name, lr, epochs, extra in VARIANTS3:
+        tag = f"x_{name}"
+        tr = P.train(1, tag, PARENT, lr, epochs, extra)
+        for e in tr["epochs"]:
+            k = e["epoch"]
+            s = screen3(os.path.join(X, tag, f"cand.e{k}.nnue"), os.path.join(X, tag, f"scr_e{k}"))
+            log(f"{tag} e{k} (val {e['val']:.6f}): " + " ".join(f"{p} {s[p]['st'].strip()} {s[p]['mv']}" for p in SCREEN2 + ["X1b", "f5"]))
+    for name, lr, epochs, extra in VARIANTS3:
+        tag = f"x_{name}"
+        for e in P.jload(os.path.join(X, tag, "train.json"))["epochs"]:
+            k = e["epoch"]
+            s = P.jload(os.path.join(X, tag, f"scr_e{k}", "screen.json"))
+            if passed2(s) and s.get("X1b", {}).get("st") == "OK":
+                q = P.quick_gate(os.path.join(X, tag, f"cand.e{k}.nnue"), os.path.join(X, tag, f"qg_e{k}"))
+                log(f"{tag} e{k}: quick gate {q['verdict']}")
+    log("round 3 done")
+
+
 def summary():
     rows = []
-    for tag in [f"x_{v[0]}" for v in VARIANTS + VARIANTS2] + ["main"]:
+    for tag in [f"x_{v[0]}" for v in VARIANTS + VARIANTS2 + VARIANTS3] + ["main"]:
         tr = P.jload(os.path.join(X, tag, "train.json"))
         if not tr:
             continue
@@ -247,4 +320,4 @@ def status():
 
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
-    {"dense": dense, "run": run, "run2": run2, "status": status, "gate": gate}[cmd](*sys.argv[2:])
+    {"dense": dense, "run": run, "run2": run2, "run3": run3, "status": status, "gate": gate}[cmd](*sys.argv[2:])
