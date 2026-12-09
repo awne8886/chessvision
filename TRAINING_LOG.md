@@ -273,10 +273,10 @@ Quick-gate positions "solved every time" by v4.7.0 (in every 30 s run of every n
 
 v4.7.0 against itself with the match settings, 300 games (150 pairs; a check of the setup and of the noise, not a gate: the SPRT bar of every candidate is relative to v4.7.0 in its own games, and a 3000-game self-match would cost about 8 hours): 144 / 19 / 137, Elo +8.1 ± 34.8, LLR 0.42. Pairs (LL, LD, WL+DD, WD, WW): [25, 9, 79, 8, 29]. Games with a sacrifice: 299 and 299 of 300 (99.7% and 99.7%). Unusual endings (time, crash, illegal): 0.
 
-**Pipeline status** (2026-12-09 01:38 UTC): 2026-12-09 01:38:23Z stage 1: datagen segment 1, 9395829 more positions, seed 20261209101, 3000 nodes, parent nets/s0/aggro.nnue
+**Pipeline status** (2026-12-09 03:51 UTC): 2026-12-09 01:38:23Z stage 1: datagen segment 1, 9395829 more positions, seed 20261209101, 3000 nodes, parent nets/s0/aggro.nnue
 
 ## Stage 1: 10,000,000 new positions
 
-**Data**: generating, 609,866 of 10,000,000 positions so far (seeds 20261209100, 20261209101).
+**Data**: generating, 3,625,045 of 10,000,000 positions so far (seeds 20261209100, 20261209101).
 
 <!-- auto:end -->
