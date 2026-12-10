@@ -4,12 +4,16 @@ Goal: fine-tune `aggro.nnue` on 200M self-play positions in six gated stages (10
 50M, 50M new positions). A stage is accepted only if it fails no test that v4.7.0 passes and
 solves no fewer puzzles than v4.7.0. Only AggroChess's own data is used.
 
-**Status: stopped after Stage 1; `aggro.nnue` is still v4.7.0's net.** Stage 0 found the plan
-would take about 7 days on this machine, over the 72-hour limit, and stopped to ask; the answer
-was to run all six stages here anyway, in a way that survives interruptions (see "How the run is
-organised"). Stage 1 (10M positions) produced no net that passes the gates: the main run and all
-four remedies regressed on the 30 s studies, P1 above all. The plan stops there; see "Stage 1
-outcome" at the end. The record of every run is in the generated part before it.
+**Status: Stage 1 is being judged again with the statistical gate; `aggro.nnue` is still
+v4.7.0's net.** Stage 0 found the plan would take about 7 days on this machine, over the 72-hour
+limit, and stopped to ask; the answer was to run all six stages here anyway, in a way that
+survives interruptions (see "How the run is organised"). Stage 1 (10M positions) produced no net
+that passes the gate as the plan wrote it: the main run and all four remedies regressed on the
+30 s studies, P1 above all ("Stage 1 outcome"). The exploration that followed found that the
+gate's puzzle checks fail v4.7.0 against itself about three times in four ("Outside the plan"),
+and on 10 December the user chose a statistical version of those checks ("The statistical
+gate"), with which the two remaining Stage 1 candidates are gated before the plan goes on. The
+record of every run is in the generated part before it.
 
 ## Machine
 
@@ -275,7 +279,7 @@ Quick-gate positions "solved every time" by v4.7.0 (in every 30 s run of every n
 
 v4.7.0 against itself with the match settings, 300 games (150 pairs; a check of the setup and of the noise, not a gate: the SPRT bar of every candidate is relative to v4.7.0 in its own games, and a 3000-game self-match would cost about 8 hours): 144 / 19 / 137, Elo +8.1 ± 34.8, LLR 0.42. Pairs (LL, LD, WL+DD, WD, WW): [25, 9, 79, 8, 29]. Games with a sacrifice: 299 and 299 of 300 (99.7% and 99.7%). Unusual endings (time, crash, illegal): 0.
 
-**Pipeline status** (2026-12-09 22:46 UTC): 2026-12-09 22:45:46Z explore: information matches done
+**Pipeline status** (2026-12-10 22:51 UTC): 2026-12-10 22:51:07Z stage 1: full gate 'x_both_e4' (nets/s1/x_both/cand.e4.nnue)
 
 ## Stage 1: 10,000,000 new positions
 
@@ -607,3 +611,37 @@ Both lean stronger and neither is proven so: each interval still includes 0, and
 reached a decision. Both keep sacrificing as often as v4.7.0. So training on AggroChess's own
 self-play data does not cost strength or style and probably adds a little. What it moves is
 the puzzle results, and those, as above, the gate cannot yet tell from noise.
+
+## The statistical gate (chosen by the user on 10 December)
+
+Asked to choose between ending with v4.7.0's net, keeping the gate as written, and a gate that
+measures the net rather than the noise, the user chose the last, with these numbers (proposed
+before any candidate was run with them). Only the full gate's puzzle checks change; the quick
+gate, the tests, the match, the sacrifice rate, the scale, the bench, the remedies and v4.7.0 as
+the reference for every stage stay as the plan wrote them (`pipeline.GATE2`, `judge2`).
+
+- **Runs**: 24 of every study (was 8) and 12 of every famous position at 30 s and at 5 s (was 1),
+  the candidate and v4.7.0 taking turns in one pool of 3 processes, each position's runs spread
+  over the whole gate (about 2.5 hours, was 35 minutes).
+- **A position fails** (every study, Penrose's draw verdict, every famous position at each limit)
+  when the candidate solves it fewer times than v4.7.0 and a one-sided Fisher exact test gives
+  p < 0.02. Where v4.7.0 has never missed the position on this machine, all of its runs count
+  (its side of every gate, the Stage 0 runs and its reruns in quick gates): P1, say, then fails at
+  3 misses in 24.
+- **A total fails** (studies, famous at 30 s, famous at 5 s) when it is below v4.7.0's in the same
+  gate at p < 0.02 (an exact test position by position).
+- **Not part of the gate, a check of it**: v4.7.0's odd-numbered runs judged against its
+  even-numbered ones by the same rules.
+
+What it does, from a model of v4.7.0's 40 runs per study (binomial, rates pooled or gate by
+gate): a net exactly as good as v4.7.0 fails it about 5% of the time (the plan's checks: about
+75%, even side by side). A study v4.7.0 always solves and the candidate solves half the time
+fails it almost always; three times in four, about 84%; X1 down from 80% to 50%, about 55%; the
+four hard studies each 15 points lower, 60-80%. Small losses can pass: one study down from 100%
+to 90% fails only about a third of the time.
+
+The four Stage 1 full gates, judged by these rules on their 8 runs: `blend50` and `blend25` fail
+(P1 0/8 against 8/8, a real loss); `x_anc30` e1 and `x_both` e4 pass. So those two are gated
+again with the full 24 runs, `x_both` e4 first (the most training, 4 epochs, and the better
+earlier gate), then `x_anc30` e1 (`explore.py regate`). The first that passes is Stage 1's net
+and Stage 2 starts as the plan says; if both fail, the run stops with v4.7.0's net.
