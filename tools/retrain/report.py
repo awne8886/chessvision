@@ -90,7 +90,7 @@ def train_section(n, tag, tr):
 
 def gate_section(n, res):
     c = res["checks"]
-    out = [f"**Full gate `{res['name']}`** (`{res['nnue']}`): **{'PASS' if res['pass'] else 'FAIL'}**"
+    out = [f"**{'Statistical full gate' if res.get('gate') == 2 else 'Full gate'} `{res['name']}`** (`{res['nnue']}`): **{'PASS' if res['pass'] else 'FAIL'}**"
            + ("" if res["pass"] else " — " + "; ".join(res["reasons"])) + "\n"]
     for kind in ("fast", "slow"):
         t, bt = c.get(f"tests_{kind}"), c.get(f"tests_{kind}_base")
@@ -98,6 +98,8 @@ def gate_section(n, res):
             out.append(f"- Tests ({kind}{', AGGRO_SLOW_TESTS=1' if kind == 'slow' else ''}): "
                        + ("pass" if t["ok"] else "failed " + (", ".join(t["failed"]) or "(cargo error)"))
                        + (f"; v4.7.0's net in the same run: {'pass' if bt['ok'] else 'failed ' + ', '.join(bt['failed'])}" if bt else "") + ".")
+    if "puzzles2" in c:
+        out += puzzles2_lines(c)
     st = c.get("studies")
     if st:
         out.append(f"- Studies: **{st['total']}** (v4.7.0 in the same gate: {st['base_total']}).\n")
@@ -169,6 +171,38 @@ def explore_section(n):
     return out
 
 
+def puzzles2_lines(c):
+    """The statistical gate's puzzle checks (pipeline.judge2)."""
+    pz = c["puzzles2"]
+    a, t = pz["alpha"], pz["totals"]
+    out = [f"- Puzzles, the statistical gate: {pz['study_runs']} runs of every study and {pz['fam_runs']} of every famous "
+           f"position at each limit, the candidate and v4.7.0 side by side; a position or a total fails when the candidate's "
+           f"count is lower than v4.7.0's at p < {a} (one-sided exact tests; against all of v4.7.0's runs on this machine "
+           f"where it has never missed). Totals: studies **{t['studies']['c']}/{t['studies']['n']}** (v4.7.0 {t['studies']['b']}/{t['studies']['nb']}, "
+           f"p = {t['studies']['p']:.3f}), famous at 30 s **{t['f30']['c']}/{t['f30']['n']}** ({t['f30']['b']}/{t['f30']['nb']}, p = {t['f30']['p']:.3f}), "
+           f"famous at 5 s **{t['f5']['c']}/{t['f5']['n']}** ({t['f5']['b']}/{t['f5']['nb']}, p = {t['f5']['p']:.3f}).\n"]
+    out.append("| Position | Limit | Candidate | v4.7.0 | p | Candidate's misses |")
+    out.append("|---|---|---|---|---|---|")
+    for r in pz["rows"]:
+        if r["key"] != "studies" and r["c"] == r["nc"] and r["b"] == r["nb"]:
+            continue  # famous positions both solved every time: summed up below
+        lim = "30 s" if r["key"] != "f5" else "5 s"
+        ref = f"{r['b']}/{r['nb']}" + (f" (+{r['hist']}/{r['hist']} earlier)" if r["hist"] else "")
+        what = "draw " if r["fortress"] else ""
+        miss = ", ".join(f"{short(m) if r['fortress'] else m} ×{k}" for m, k in sorted(r["misses"].items(), key=lambda x: -x[1]))
+        out.append(f"| {r['pid']} {NAMES.get(r['pid'], '')} | {lim} | {what}{r['c']}/{r['nc']}{'' if r['ok'] else ' ✗'} | {what}{ref} | "
+                   f"{r['p']:.3f} | {miss} |")
+    both = [r["pid"] for r in pz["rows"] if r["key"] != "studies" and r["c"] == r["nc"] and r["b"] == r["nb"]]
+    out.append("")
+    if both:
+        out.append(f"Famous positions both solved in every run: {len(both)} of {sum(1 for r in pz['rows'] if r['key'] != 'studies')} (position × limit).\n")
+    sc = c.get("selfcheck")
+    if sc:
+        out.append(f"- Check of the gate, not part of it: v4.7.0's odd-numbered runs judged against its even-numbered ones by the same rules "
+                   f"(half the runs): {'pass' if sc['pass'] else 'fail — ' + '; '.join(sc['reasons'])}.")
+    return out
+
+
 def stage_section(n):
     sd, dd = os.path.join(NETS, f"s{n}"), os.path.join(DATA, f"s{n}")
     segs = jl(os.path.join(dd, "segments.json"))
@@ -196,7 +230,8 @@ def stage_section(n):
         if tr:
             out += train_section(n, tag, tr)
     out += explore_section(n)
-    gates = sorted((jl(p) for p in glob.glob(os.path.join(sd, "fg_*", "result.json"))), key=lambda x: x["finished"])
+    gates = sorted((jl(p) for p in glob.glob(os.path.join(sd, "fg_*", "result.json")) + glob.glob(os.path.join(sd, "fg2_*", "result.json"))),
+                   key=lambda x: x["finished"])
     for res in gates:
         out += gate_section(n, res)
     acc = jl(os.path.join(sd, "accepted.json"))

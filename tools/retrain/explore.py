@@ -310,6 +310,35 @@ def gate(tag, k):
     log(f"{name}: full gate {'PASS' if res['pass'] else 'FAIL: ' + '; '.join(res['reasons'])}")
 
 
+REGATE = [("x_both", 4), ("x_anc30", 1)]  # Stage 1's candidates that passed the quick gate and the new rules on their old runs
+
+
+def regate():
+    """The statistical full gate (pipeline.GATE2, chosen by the user on 10 December) for Stage 1's
+    remaining candidates, in order; the first that passes becomes Stage 1's net, and the pipeline
+    then goes on with Stage 2 as the plan says. Rerunnable: finished gates are read back."""
+    stopped = os.path.join(P.NETS, "STOPPED.json")
+    if not os.path.exists(os.path.join(X, "accepted.json")):
+        for tag, k in REGATE:
+            d = os.path.join(X, tag)
+            nnue, f32, name = os.path.join(d, f"cand.e{k}.nnue"), os.path.join(d, f"cand.e{k}.f32"), f"{tag}_e{k}"
+            log(f"statistical full gate for {name}")
+            res = P.full_gate(1, name, nnue, f32)
+            P.end_gate(res, PARENT)
+            log(f"{name}: statistical full gate {'PASS' if res['pass'] else 'FAIL: ' + '; '.join(res['reasons'])}")
+            if res["pass"]:
+                if os.path.exists(stopped):
+                    os.remove(stopped)
+                P.accept(1, res, nnue, f32)
+                break
+        else:
+            P.jsave(stopped, {"stage": 1, "time": P.time.time(), "why": "every candidate failed the statistical gate too"})
+            log("regate done: every candidate failed the statistical gate; aggro.nnue stays v4.7.0's net")
+            return
+    log("regate done: Stage 1 accepted; on to the next stages (pipeline.py run)")
+    os.execv(sys.executable, [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "pipeline.py"), "run"])
+
+
 def infomatch():
     """Information, not a gate: is a net trained on Stage 1's data stronger than v4.7.0? The
     match settings of the full gate (10+0.1 s, 1 thread, own openings, both colours), at most 300
@@ -341,4 +370,4 @@ def status():
 
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
-    {"dense": dense, "run": run, "run2": run2, "run3": run3, "infomatch": infomatch, "status": status, "gate": gate}[cmd](*sys.argv[2:])
+    {"dense": dense, "run": run, "run2": run2, "run3": run3, "infomatch": infomatch, "status": status, "gate": gate, "regate": regate}[cmd](*sys.argv[2:])

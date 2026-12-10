@@ -14,7 +14,7 @@ batch). Runs one thing at a time: datagen and training use the 4 cores; every en
 Exit codes of `run`: 0 all six stages accepted, 3 stopped on a failed stage (see
 nets/STOPPED.json), anything else an error.
 """
-import glob, hashlib, json, os, re, shutil, subprocess, sys, time
+import glob, hashlib, json, math, os, re, shutil, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -196,27 +196,214 @@ def baseline_tables():
 
 
 def baseline_dirs():
-    """Every complete no-book measurement of v4.7.0: Stage 0's and the one in each full gate."""
+    """Every complete no-book measurement of v4.7.0: Stage 0's and the one in each full gate
+    (8 study runs in the gates of the plan's wording, 24 in the statistical gate)."""
     ds = [os.path.join(NETS, "s0", "gate_nobook", "epd")] + sorted(glob.glob(os.path.join(NETS, "s*", "fg_*", "epd_base")))
-    return [d for d in ds if all(os.path.exists(os.path.join(d, j[0] + ".txt")) for j in FULL_JOBS)]
+    ds = [d for d in ds if all(os.path.exists(os.path.join(d, j[0] + ".txt")) for j in FULL_JOBS)]
+    ds2 = sorted(glob.glob(os.path.join(NETS, "s*", "fg2_*", "epd_base")))
+    return ds + [d for d in ds2 if all(os.path.exists(os.path.join(d, j[0] + ".txt")) for j in FULL_JOBS2)]
 
 
 def must_solve():
     """Positions v4.7.0 solves every time: studies solved in every 30 s run and famous positions
     solved in every 30 s run, over all its no-book measurements so far."""
-    study_runs, fam_runs = {}, [parse_epd(p) for p in sorted(glob.glob(os.path.join(NETS, "s0", "nobook", "f30*.txt")))]
+    study_runs, fam_runs = {}, {}
+    for f in sorted(glob.glob(os.path.join(NETS, "s0", "nobook", "f30*.txt"))):
+        for pid, r in parse_epd(f).items():
+            fam_runs.setdefault(pid, []).append(r)
     for d in baseline_dirs():
-        t = epd_tables(d)
+        t = epd_tables2(d)
         for pid, l in t["studies"].items():
             study_runs.setdefault(pid, []).extend(l)
-        fam_runs.append(t["f30"])
+        for pid, l in t["f30"].items():
+            fam_runs.setdefault(pid, []).extend(l)
     st = [p for p, l in study_runs.items() if l[0]["st"] != "----" and solved(l) == len(l)]
-    fam = [p for p in fam_runs[-1] if all(r.get(p, {}).get("st") == "OK" for r in fam_runs)]
+    fam = [p for p, l in fam_runs.items() if solved(l) == len(l)]
     # v4.7.0's reruns in quick gates (below) of positions a checkpoint missed
     for f in glob.glob(os.path.join(NETS, "s*", "*", "qg_e*", "base_check.txt")):
         missed = [p for p, r in parse_epd(f).items() if r["st"] != "OK"]
         st, fam = [p for p in st if p not in missed], [p for p in fam if p not in missed]
     return st + fam
+
+
+# ---------------------------------------------------------------- the full gate's puzzle checks, version 2
+# Chosen by the user on 10 December (TRAINING_LOG.md, "The statistical gate"), after v4.7.0 measured
+# against itself failed the 8-run checks about three times in four: more runs, the candidate and
+# v4.7.0 side by side, and a position fails only when the candidate solves it fewer times than
+# chance explains. Tests, match, sacrifice rate, scale, bench and the quick gate are unchanged.
+GATE2 = True
+STUDY_RUNS, FAM_RUNS, ALPHA = 24, 12, 0.02
+if TEST:
+    STUDY_RUNS, FAM_RUNS = 4, 2
+FULL_JOBS2 = ([(f"s{i}", MS30, PUZ) for i in range(1, STUDY_RUNS + 1)]
+              + [(f"f30_{i}", MS30, FAM) for i in range(1, FAM_RUNS + 1)]
+              + [(f"f5_{i}", MS5, FAM) for i in range(1, FAM_RUNS + 1)])
+
+
+def fg_dir(n, name):
+    return os.path.join(NETS, f"s{n}", ("fg2_" if GATE2 else "fg_") + name)
+
+
+def epd_full_pair2(d_cand, d_base):
+    """FULL_JOBS2 for the candidate (built in) and v4.7.0, side by side in one pool of 3 processes:
+    rounds of one study run each, with a famous run at 30 s and one at 5 s every other round, so
+    every position's runs spread over the whole gate; who goes first alternates by round."""
+    os.makedirs(d_cand, exist_ok=True)
+    os.makedirs(d_base, exist_ok=True)
+    studies = [j for j in FULL_JOBS2 if j[0].startswith("s")]
+    fams = list(zip([j for j in FULL_JOBS2 if j[0].startswith("f30_")], [j for j in FULL_JOBS2 if j[0].startswith("f5_")]))
+    every = max(1, len(studies) // max(1, len(fams)))
+    jobs, used = [], 0
+    for r, sj in enumerate(studies):
+        group = [sj]
+        if (r + 1) % every == 0 and used < len(fams):
+            group += list(fams[used])
+            used += 1
+        for name, ms, files in group:
+            pair = [(ENG, ms, files, os.path.join(d_cand, name + ".txt"), env_without_net()),
+                    (BASE_ENG, ms, files, os.path.join(d_base, name + ".txt"), env_without_net())]
+            jobs += pair if r % 2 == 0 else pair[::-1]
+    for f30, f5 in fams[used:]:
+        for name, ms, files in (f30, f5):
+            jobs += [(ENG, ms, files, os.path.join(d_cand, name + ".txt"), env_without_net()),
+                     (BASE_ENG, ms, files, os.path.join(d_base, name + ".txt"), env_without_net())]
+    with ThreadPoolExecutor(PAR) as ex:
+        list(ex.map(lambda j: epd_job(*j), jobs))
+    return epd_tables2(d_cand), epd_tables2(d_base)
+
+
+def epd_tables2(d):
+    """Every finished run in a gate directory, old (s1-s8, f30, f5) or new (s1-s24, f30_k, f5_k):
+    {"studies"|"f30"|"f5": {pid: [run, ...]}}, runs in the order they were numbered."""
+    t = {"studies": {}, "f30": {}, "f5": {}}
+
+    def kind(b):
+        m = re.fullmatch(r"(s|f30|f5)_?(\d*)", b)
+        return (None, 0) if not m else ({"s": "studies"}.get(m.group(1), m.group(1)), int(m.group(2) or 0))
+    files = sorted((kind(os.path.basename(f)[:-4]), f) for f in glob.glob(os.path.join(d, "*.txt")))
+    for (key, _), f in files:
+        if key is None or not re.search(r"^solved \d+/\d+", open(f).read(), re.M):
+            continue
+        for pid, r in parse_epd(f).items():
+            t[key].setdefault(pid, []).append(r)
+    return t
+
+
+def run_ok(r):
+    """A run that counts: the right move, or for Penrose (no move asked) a draw verdict, a score
+    within 50 cp of 0."""
+    if r["st"] == "----":
+        return bool(re.fullmatch(r"cp -?\d+", r["score"])) and abs(int(r["score"].split()[1])) <= 50
+    return r["st"] == "OK"
+
+
+def v47_history(exclude=None):
+    """v4.7.0's runs on this machine, {(seconds, pid): [run, ...]}: its side of every full gate,
+    the Stage 0 no-book runs and its reruns in quick gates. `exclude`: a gate's directory to leave
+    out (the gate being judged, which is counted on its own)."""
+    h = {}
+    dirs = [os.path.join(NETS, "s0", "gate_nobook", "epd")] + glob.glob(os.path.join(NETS, "s*", "fg*_*", "epd_base"))
+    for d in dirs:
+        if exclude and os.path.abspath(d) == os.path.abspath(exclude):
+            continue
+        t = epd_tables2(d)
+        for key, secs in (("studies", 30), ("f30", 30), ("f5", 5)):
+            for pid, runs in t[key].items():
+                h.setdefault((secs, pid), []).extend(runs)
+    for secs in (30, 5):
+        for f in sorted(glob.glob(os.path.join(NETS, "s0", "nobook", f"f{secs}*.txt"))):
+            for pid, r in parse_epd(f).items():
+                h.setdefault((secs, pid), []).append(r)
+    for f in glob.glob(os.path.join(NETS, "s*", "*", "qg_e*", "base_check.txt")):
+        for pid, r in parse_epd(f).items():
+            h.setdefault((30, pid), []).append(r)
+    return h
+
+
+def _hyp(k, total, good, drawn):
+    if k < max(0, good - (total - drawn)) or k > min(drawn, good):
+        return 0.0
+    return math.comb(good, k) * math.comb(total - good, drawn - k) / math.comb(total, drawn)
+
+
+def p_fewer(c, nc, b, nb):
+    """One-sided Fisher exact test: if the candidate and v4.7.0 solved a position at the same rate,
+    the probability that the candidate (c of nc runs) would have solved it this few times or fewer,
+    given that c + b of the nc + nb runs were solved."""
+    return min(1.0, sum(_hyp(k, nc + nb, c + b, nc) for k in range(0, c + 1)))
+
+
+def p_fewer_total(rows):
+    """The same for a total, position by position (an exact stratified test): rows of (c, nc, b, nb);
+    the probability, if every position were solved at the same rate by both, of a candidate total
+    this low or lower, given each position's c + b."""
+    dist = [1.0]
+    for c, nc, b, nb in rows:
+        pm = [_hyp(k, nc + nb, c + b, nc) for k in range(nc + 1)]
+        new = [0.0] * (len(dist) + nc)
+        for i, x in enumerate(dist):
+            if x:
+                for k, y in enumerate(pm):
+                    new[i + k] += x * y
+        dist = new
+    return min(1.0, sum(dist[: sum(r[0] for r in rows) + 1]))
+
+
+GATE2_KEYS = (("studies", 30, "studies"), ("f30", 30, "famous at 30 s"), ("f5", 5, "famous at 5 s"))
+
+
+def judge2(tc, tb, hist, nstudy=None, nfam=None):
+    """The puzzle checks of the full gate, version 2. tc, tb: epd_tables2 of the candidate and of
+    v4.7.0 in the same gate; hist: v4.7.0's runs elsewhere on this machine (v47_history), used for
+    a position it has never missed there or in this gate. Returns (rows, totals, reasons).
+      - each position (study, Penrose's draw verdict, famous at 30 s, famous at 5 s) fails if
+        p_fewer < ALPHA;
+      - each total (studies, famous at 30 s, famous at 5 s) fails if p_fewer_total < ALPHA, against
+        v4.7.0 in the same gate;
+      - a position run fewer times than asked fails (an incomplete measurement)."""
+    want = {"studies": nstudy or STUDY_RUNS, "f30": nfam or FAM_RUNS, "f5": nfam or FAM_RUNS}
+    rows, totals, reasons = [], {}, []
+    for key, secs, label in GATE2_KEYS:
+        trows = []
+        for pid, bl in tb[key].items():
+            cl = tc[key].get(pid, [])
+            c, nc, b, nb = sum(map(run_ok, cl)), len(cl), sum(map(run_ok, bl)), len(bl)
+            h = hist.get((secs, pid), [])
+            never = b == nb and nb > 0 and len(h) > 0 and all(map(run_ok, h))
+            rb, rnb = (b + len(h), nb + len(h)) if never else (b, nb)
+            p = p_fewer(c, nc, rb, rnb)
+            fort = bl[0]["st"] == "----"
+            ok = p >= ALPHA and nc == want[key]
+            miss = {}
+            for r in cl:
+                if not run_ok(r):
+                    m = r["score"] if fort else r["mv"]
+                    miss[m] = miss.get(m, 0) + 1
+            rows.append({"key": key, "pid": pid, "fortress": fort, "c": c, "nc": nc, "b": b, "nb": nb,
+                         "hist": len(h) if never else 0, "p": p, "ok": ok, "misses": miss})
+            if not ok:
+                what = "a draw verdict" if fort else "solved"
+                ref = f"v4.7.0 {b}/{nb}" + (f", and {len(h)}/{len(h)} in its earlier runs here" if never else "")
+                reasons.append(f"{label}: {pid} {what} {c}/{nc} ({ref}; p = {p:.4f})" if nc == want[key]
+                               else f"{label}: {pid} measured {nc} times, not {want[key]}")
+            if not fort:
+                trows.append((c, nc, b, nb))
+        p = p_fewer_total(trows)
+        tot = {"c": sum(r[0] for r in trows), "b": sum(r[2] for r in trows), "n": sum(r[1] for r in trows),
+               "nb": sum(r[3] for r in trows), "p": p, "ok": p >= ALPHA}
+        totals[key] = tot
+        if not tot["ok"]:
+            reasons.append(f"{label} total {tot['c']}/{tot['n']} (v4.7.0 {tot['b']}/{tot['nb']}; p = {p:.4f})")
+    return rows, totals, reasons
+
+
+def selfcheck2(tb):
+    """Not part of the gate: v4.7.0's odd-numbered runs judged against its even-numbered ones with
+    the same rules (half the runs, no history). A check that the gate passes v4.7.0 against itself."""
+    odd = {k: {p: l[0::2] for p, l in v.items()} for k, v in tb.items()}
+    even = {k: {p: l[1::2] for p, l in v.items()} for k, v in tb.items()}
+    _, totals, reasons = judge2(odd, even, {}, nstudy=(STUDY_RUNS + 1) // 2, nfam=(FAM_RUNS + 1) // 2)
+    return {"pass": not reasons, "reasons": reasons, "totals": totals}
 
 
 def epd_lines(pids):
@@ -471,39 +658,9 @@ def choose(results, before=None):
 
 # ---------------------------------------------------------------- full gate
 
-def full_gate(n, name, cand_nnue, cand_f32):
-    g = os.path.join(NETS, f"s{n}", f"fg_{name}")
-    done = os.path.join(g, "result.json")
-    if os.path.exists(done):
-        return jload(done)
-    os.makedirs(g, exist_ok=True)
-    jsave(os.path.join(NETS, "fullgate_active.json"), {"stage": n, "name": name, "nnue": cand_nnue, "f32": cand_f32})
-    log(f"stage {n}: full gate '{name}' ({os.path.relpath(cand_nnue, ROOT)})")
-    install_net(cand_nnue)
-    env = env_without_net()
-    reasons, checks = [], {}
-
-    # 1. tests (the baseline has no failing test, so any failure fails)
-    for kind, extra in (("fast", {}), ("slow", {"AGGRO_SLOW_TESTS": "1"})):
-        p = os.path.join(g, f"tests_{kind}.json")
-        t = jload(p)
-        if t is None:
-            t = cargo_test(os.path.join(g, f"tests_{kind}.log"), env_without_net(**extra))
-            jsave(p, t)
-        checks[f"tests_{kind}"] = t
-        if not t["ok"]:
-            # does v4.7.0's net fail the same tests here and now (a time-limited test on a slow host)?
-            bp = os.path.join(g, f"tests_{kind}_base.json")
-            bt = jload(bp)
-            if bt is None:
-                bt = cargo_test(os.path.join(g, f"tests_{kind}_base.log"), env_without_net(AGGRO_NET=BASE_NET, **extra))
-                jsave(bp, bt)
-            checks[f"tests_{kind}_base"] = bt
-            added = [x for x in t["failed"] if x not in bt["failed"]] or ([] if t["failed"] or not bt["ok"] else ["cargo test error"])
-            if added:
-                reasons.append(f"{kind} tests failed: {', '.join(added)}")
-
-    # 2-3. studies and famous (no Polyglot book, as the baseline)
+def old_puzzle_checks(g, reasons, checks):
+    """The full gate's puzzle checks as the plan wrote them (8 study runs, 1 famous run per limit),
+    used until 10 December; kept so that the gates run with them can be read and rerun."""
     tb, base = epd_full_pair(os.path.join(g, "epd"), os.path.join(g, "epd_base"))
     rows, tot, btot = [], 0, 0
     for pid, bl in base["studies"].items():
@@ -536,6 +693,49 @@ def full_gate(n, name, cand_nnue, cand_f32):
         checks[key] = {"solved": c, "base": b, "runs": {p: f"{r['st']} {r['mv']} {r['score']}".strip() for p, r in tb[key].items()}}
         if c < b:
             reasons.append(f"famous at {key[1:]} s: {c} < baseline {b}")
+
+
+def full_gate(n, name, cand_nnue, cand_f32):
+    g = fg_dir(n, name)
+    done = os.path.join(g, "result.json")
+    if os.path.exists(done):
+        return jload(done)
+    os.makedirs(g, exist_ok=True)
+    jsave(os.path.join(NETS, "fullgate_active.json"), {"stage": n, "name": name, "nnue": cand_nnue, "f32": cand_f32})
+    log(f"stage {n}: full gate '{name}' ({os.path.relpath(cand_nnue, ROOT)})")
+    install_net(cand_nnue)
+    env = env_without_net()
+    reasons, checks = [], {}
+
+    # 1. tests (the baseline has no failing test, so any failure fails)
+    for kind, extra in (("fast", {}), ("slow", {"AGGRO_SLOW_TESTS": "1"})):
+        p = os.path.join(g, f"tests_{kind}.json")
+        t = jload(p)
+        if t is None:
+            t = cargo_test(os.path.join(g, f"tests_{kind}.log"), env_without_net(**extra))
+            jsave(p, t)
+        checks[f"tests_{kind}"] = t
+        if not t["ok"]:
+            # does v4.7.0's net fail the same tests here and now (a time-limited test on a slow host)?
+            bp = os.path.join(g, f"tests_{kind}_base.json")
+            bt = jload(bp)
+            if bt is None:
+                bt = cargo_test(os.path.join(g, f"tests_{kind}_base.log"), env_without_net(AGGRO_NET=BASE_NET, **extra))
+                jsave(bp, bt)
+            checks[f"tests_{kind}_base"] = bt
+            added = [x for x in t["failed"] if x not in bt["failed"]] or ([] if t["failed"] or not bt["ok"] else ["cargo test error"])
+            if added:
+                reasons.append(f"{kind} tests failed: {', '.join(added)}")
+
+    # 2-3. studies and famous (no Polyglot book, as the baseline)
+    if GATE2:
+        tc, tb2 = epd_full_pair2(os.path.join(g, "epd"), os.path.join(g, "epd_base"))
+        rows, totals, rs = judge2(tc, tb2, v47_history(exclude=os.path.join(g, "epd_base")))
+        reasons += rs
+        checks["puzzles2"] = {"rows": rows, "totals": totals, "alpha": ALPHA, "study_runs": STUDY_RUNS, "fam_runs": FAM_RUNS}
+        checks["selfcheck"] = selfcheck2(tb2)
+    else:
+        old_puzzle_checks(g, reasons, checks)
 
     # 5. scale
     ref = os.path.join(NETS, "s0", "evalcmp_s1_gen0.txt")
@@ -576,7 +776,7 @@ def full_gate(n, name, cand_nnue, cand_f32):
             reasons.append(f"sacrifice rate {cr:.1f}% < v4.7.0's {br:.1f}% - 3 points")
     if TEST and os.environ.get("RETRAIN_TEST_FORCE") == "pass":
         reasons = []
-    res = {"stage": n, "name": name, "nnue": os.path.relpath(cand_nnue, ROOT), "f32": os.path.relpath(cand_f32, ROOT) if cand_f32 else None,
+    res = {"gate": 2 if GATE2 else 1, "stage": n, "name": name, "nnue": os.path.relpath(cand_nnue, ROOT), "f32": os.path.relpath(cand_f32, ROOT) if cand_f32 else None,
            "sha256": sha(cand_nnue), "checks": checks, "reasons": reasons, "pass": not reasons, "finished": time.time()}
     jsave(done, res)
     log(f"stage {n}: full gate '{name}': {'PASS' if not reasons else 'FAIL: ' + '; '.join(reasons)}")
@@ -612,12 +812,19 @@ def commit_stage(n, res):
     import report
     report.write_log()
     c = res["checks"]
-    st = c["studies"]
     mt = c.get("match", {})
+    if "puzzles2" in c:
+        t = c["puzzles2"]["totals"]
+        puzzles = (f"studies {t['studies']['c']}/{t['studies']['n']} (v4.7.0 in the same gate {t['studies']['b']}/{t['studies']['nb']}); "
+                   f"famous {t['f30']['c']}/{t['f30']['n']} at 30 s (v4.7.0 {t['f30']['b']}), {t['f5']['c']}/{t['f5']['n']} at 5 s "
+                   f"(v4.7.0 {t['f5']['b']}); no position or total below v4.7.0's at p < {c['puzzles2']['alpha']}")
+    else:
+        st = c["studies"]
+        puzzles = (f"studies {st['total']}/{8 * len([r for r in st['rows'] if 'solved' in r])} "
+                   f"(v4.7.0 in the same gate {st['base_total']}); famous {c['f30']['solved']}/12 at 30 s (v4.7.0 {c['f30']['base']}), "
+                   f"{c['f5']['solved']}/12 at 5 s (v4.7.0 {c['f5']['base']})")
     msg = (f"Stage {n} accepted: aggro.nnue fine-tuned on {sum(STAGES[k] for k in range(1, n + 1)) // 1_000_000}M positions ({res['name']})\n\n"
-           f"Gate: no test failure new against v4.7.0 (fast and slow); studies {st['total']}/{8 * len([r for r in st['rows'] if 'solved' in r])} "
-           f"(v4.7.0 in the same gate {st['base_total']}); famous {c['f30']['solved']}/12 at 30 s (v4.7.0 {c['f30']['base']}), "
-           f"{c['f5']['solved']}/12 at 5 s (v4.7.0 {c['f5']['base']}); match vs v4.7.0 {mt.get('W')}/{mt.get('D')}/{mt.get('L')}, "
+           f"Gate: no test failure new against v4.7.0 (fast and slow); {puzzles}; match vs v4.7.0 {mt.get('W')}/{mt.get('D')}/{mt.get('L')}, "
            f"Elo {mt.get('elo', 0):+.1f} +/- {mt.get('elo_err', 0):.1f}, {mt.get('decision')}; sacrifices "
            f"{mt.get('sac_rate', {}).get('cand', 0):.1f}% vs {mt.get('sac_rate', {}).get('base', 0):.1f}%; "
            f"scale {c['scale']['slope']:.3f}; bench {c['bench']['nodes']}.\n\n"
@@ -654,7 +861,7 @@ def run_stage(n):
     acc = jload(os.path.join(d, "accepted.json"))
     if acc:
         if not acc.get("committed"):
-            commit_stage(n, jload(os.path.join(d, f"fg_{acc['name']}", "result.json")))
+            commit_stage(n, jload(os.path.join(fg_dir(n, acc["name"]), "result.json")))
             acc["committed"] = True
             jsave(os.path.join(d, "accepted.json"), acc)
         return True
@@ -714,7 +921,7 @@ def resume_cleanup():
     """A gate interrupted by a restart: if it has a result, finish it; otherwise it is run on."""
     a = jload(os.path.join(NETS, "fullgate_active.json"))
     if a:
-        res = jload(os.path.join(NETS, f"s{a['stage']}", f"fg_{a['name']}", "result.json"))
+        res = jload(os.path.join(fg_dir(a["stage"], a["name"]), "result.json"))
         if res:
             n = a["stage"]
             end_gate(res, parent_of(n)[0])
