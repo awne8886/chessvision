@@ -4,7 +4,7 @@ Goal: fine-tune `aggro.nnue` on 200M self-play positions in six gated stages (10
 50M, 50M new positions). A stage is accepted only if it fails no test that v4.7.0 passes and
 solves no fewer puzzles than v4.7.0. Only AggroChess's own data is used.
 
-**Status: Stage 1, round 4 running; `aggro.nnue` is still v4.7.0's net.** Stage 0 found the plan
+**Status: stopped after Stage 1; `aggro.nnue` is still v4.7.0's net.** Stage 0 found the plan
 would take about 7 days on this machine, over the 72-hour limit, and stopped to ask; the answer
 was to run all six stages here anyway, in a way that survives interruptions (see "How the run is
 organised"). Stage 1 (10M positions) produced no net that passes the gate as the plan wrote it:
@@ -14,8 +14,9 @@ itself about three times in four ("Outside the plan"); on 10 December the user c
 statistical version of those checks ("The statistical gate"). With it, the two remaining Stage 1
 candidates failed too, one on a puzzle and one on strength ("Stage 1 under the statistical
 gate"). Asked whether to stop there, the user chose one more targeted try on 11 December:
-anchors between the plain fine-tune and `x_anc30` ("Round 4"), running now. The record of every
-run is in the generated part before it.
+anchors between the plain fine-tune and `x_anc30` ("Round 4"). No checkpoint of it passed the
+screen, so the run stops with v4.7.0's net, as the plan says. The record of every run is in the
+generated part before it.
 
 ## Machine
 
@@ -281,7 +282,7 @@ Quick-gate positions "solved every time" by v4.7.0 (in every 30 s run of every n
 
 v4.7.0 against itself with the match settings, 300 games (150 pairs; a check of the setup and of the noise, not a gate: the SPRT bar of every candidate is relative to v4.7.0 in its own games, and a 3000-game self-match would cost about 8 hours): 144 / 19 / 137, Elo +8.1 ± 34.8, LLR 0.42. Pairs (LL, LD, WL+DD, WD, WW): [25, 9, 79, 8, 29]. Games with a sacrifice: 299 and 299 of 300 (99.7% and 99.7%). Unusual endings (time, crash, illegal): 0.
 
-**Pipeline status** (2026-12-11 17:47 UTC): 2026-12-11 17:47:17Z stage 1: training 'x_mid10': lr 0.0001, 4 epochs, from nets/s0/aggro.nnue, anchor=1,rep=10@/home/user/chessvision/nets/s0/trees.bin
+**Pipeline status** (2026-12-11 18:10 UTC): 2026-12-11 18:10:01Z explore: round 4 done: no checkpoint passed; aggro.nnue stays v4.7.0's net
 
 ## Stage 1: 10,000,000 new positions
 
@@ -382,6 +383,14 @@ v4.7.0 against itself with the match settings, 300 games (150 pairs; a check of 
 | `x_x1d` e2 | lr 0.0002, 4 epochs, anchors x30 (trees), anchors x3 (dense trees), anchors x3 (X1 trees) | 0.005835 | P1 ✗ d7d8q P4 ✗ e8d7 X3 ✓ P6 ✓ F10 ✓ X1 ✓ P2 ✓ X1b ✓ · famous at 5 s 11/12 |  |
 | `x_x1d` e3 | lr 0.0002, 4 epochs, anchors x30 (trees), anchors x3 (dense trees), anchors x3 (X1 trees) | 0.005792 | P1 ✗ d7d8q P4 ✗ e8d7 X3 ✓ P6 ✓ F10 ✓ X1 ✗ c7d7 P2 ✓ X1b ✗ c7d7 · famous at 5 s 10/12 |  |
 | `x_x1d` e4 | lr 0.0002, 4 epochs, anchors x30 (trees), anchors x3 (dense trees), anchors x3 (X1 trees) | 0.005783 | P1 ✗ d7d8q P4 ✗ e8d7 X3 ✓ P6 ✓ F10 ✓ X1 ✗ c7d7 P2 ✓ X1b ✗ c7d7 · famous at 5 s 12/12 |  |
+| `x_mid10` e1 | lr 0.0001, 4 epochs, anchors x10 (trees) | 0.010602 | P1 ✓ P4 ✗ e8d7 X3 ✗ h4b4 P6 ✓ F10 ✓ X1 ✓ P2 ✓ P3 ✓ X1b ✓ · famous at 5 s 10/12 |  |
+| `x_mid10` e2 | lr 0.0001, 4 epochs, anchors x10 (trees) | 0.010343 | P1 ✗ d7d8q P4 ✓ X3 ✓ P6 ✓ F10 ✓ X1 ✓ P2 ✓ P3 ✓ X1b ✓ · famous at 5 s 10/12 |  |
+| `x_mid10` e3 | lr 0.0001, 4 epochs, anchors x10 (trees) | 0.010247 | P1 ✗ d7d8q P4 ✗ e8d7 X3 ✓ P6 ✓ F10 ✓ X1 ✓ P2 ✓ P3 ✓ X1b ✓ · famous at 5 s 12/12 |  |
+| `x_mid10` e4 | lr 0.0001, 4 epochs, anchors x10 (trees) | 0.010230 | P1 ✗ d7d8r P4 ✗ e8d7 X3 ✓ P6 ✓ F10 ✓ X1 ✗ c7d7 P2 ✓ P3 ✗ b3a4 X1b ✗ c7d7 · famous at 5 s 11/12 |  |
+| `x_mid20` e1 | lr 0.0001, 4 epochs, anchors x20 (trees) | 0.010563 | P1 ✗ d7d8q P4 ✗ e8d7 X3 ✗ h4b4 P6 ✓ F10 ✓ X1 ✗ c7d7 P2 ✓ P3 ✓ X1b ✗ c7d7 · famous at 5 s 11/12 |  |
+| `x_mid20` e2 | lr 0.0001, 4 epochs, anchors x20 (trees) | 0.010308 | P1 ✓ P4 ✗ e8d7 X3 ✗ h4b4 P6 ✓ F10 ✓ X1 ✗ c7d7 P2 ✗ a4a3 P3 ✓ X1b ✗ c7d7 · famous at 5 s 11/12 |  |
+| `x_mid20` e3 | lr 0.0001, 4 epochs, anchors x20 (trees) | 0.010212 | P1 ✗ d7d8q P4 ✗ e8d7 X3 ✓ P6 ✓ F10 ✓ X1 ✗ d3d4 P2 ✓ P3 ✓ X1b ✗ d3d4 · famous at 5 s 11/12 |  |
+| `x_mid20` e4 | lr 0.0001, 4 epochs, anchors x20 (trees) | 0.010196 | P1 ✓ P4 ✗ e8d7 X3 ✗ h4b4 P6 ✓ F10 ✓ X1 ✗ c7d7 P2 ✓ P3 ✓ X1b ✗ c7d7 · famous at 5 s 11/12 |  |
 | `main` e1 | the plan's main run (lr 0.0001) | 0.011117 | P1 ✓ P4 ✗ e8d7 X3 ✗ h4b4 P6 ✓ F10 ✓ | fail: missed P4, X3 |
 | `main` e2 | the plan's main run (lr 0.0001) | 0.010842 | P1 ✗ d7d8q P4 ✓ X3 ✗ h4b4 P6 ✓ F10 ✓ | fail: missed P1, X3 |
 | `main` e3 | the plan's main run (lr 0.0001) | 0.010746 | P1 ✓ P4 ✓ X3 ✗ h4b4 P6 ✓ F10 ✓ |  |
@@ -764,3 +773,24 @@ with the rules fixed here before any result (`explore.py run4`):
   (the later epochs have learned more of the data, and strength came with that). At most three
   full gates; the first pass becomes Stage 1's net and Stage 2 starts as the plan says. If none
   passes, the run stops with v4.7.0's net.
+
+**Outcome.** No checkpoint passed the screen, so none went on to the quick gate, and the run stops
+with v4.7.0's net (`nets/STOPPED.json`):
+
+| Checkpoint | Missed in the screen (move played) |
+|---|---|
+| `x_mid10` e1 | P4 (`e8d7`), X3 (`h4b4`), famous at 5 s 10/12 |
+| `x_mid10` e2 | P1 (`d7d8q`), famous at 5 s 10/12 |
+| `x_mid10` e3 | P1 (`d7d8q`), P4 (`e8d7`) |
+| `x_mid10` e4 | P1 (`d7d8r`), P4 (`e8d7`), X1 twice (`c7d7`), P3 (`b3a4`) |
+| `x_mid20` e1 | P1 (`d7d8q`), P4 (`e8d7`), X3 (`h4b4`), X1 twice (`c7d7`) |
+| `x_mid20` e2 | P4 (`e8d7`), X3 (`h4b4`), X1 twice (`c7d7`), P2 (`a4a3`) |
+| `x_mid20` e3 | P1 (`d7d8q`), P4 (`e8d7`), X1 twice (`d3d4`) |
+| `x_mid20` e4 | P4 (`e8d7`), X3 (`h4b4`), X1 twice (`c7d7`) |
+
+P4 was missed by 7 of the 8 checkpoints and P1 by 5, always with the moves the plain fine-tune
+plays (`e8d7`, `d7d8q`); v4.7.0 has solved both in every one of its 68 and 69 runs here. So the
+puzzles held only with the anchors at 30 times or more, and even there only after one epoch
+(`x_anc30` e2-e4 lost P1 and P4 too), which is the net that was about 10 Elo weaker. On this
+data and at these settings no middle ground turned up: Stage 1 has no net that keeps v4.7.0's
+puzzles and its strength, and `aggro.nnue` stays v4.7.0's.
