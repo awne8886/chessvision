@@ -1138,6 +1138,8 @@ struct StackEntry {
     /// piece*64+to index of the move made at this ply (for continuation history), or usize::MAX
     cont: usize,
     excluded: Option<Move>,
+    /// double (or triple) singular extensions on the path to this ply (SE2)
+    dext: u8,
 }
 
 const NO_CONT: usize = usize::MAX;
@@ -1174,6 +1176,14 @@ pub static FLMR: AtomicBool = AtomicBool::new(false);
 /// (stand pat + beta) / 2.
 pub static QS2: AtomicBool = AtomicBool::new(false);
 pub static QS_BLEND: AtomicBool = AtomicBool::new(false);
+/// Stronger singular extensions (Stockfish): from depth AGGRO_SE2_DEPTH (6), s_beta =
+/// tt_score - depth * AGGRO_SE2_K / 64 (64), +2 when far below s_beta at non-PV nodes, +3
+/// for a quiet move very far below (at most AGGRO_SE2_DMAX (6) such on a path), -2 when the
+/// TT score already beats beta, -1 at cut nodes. Off by default: AGGRO_SE2=1.
+pub static SE2: AtomicBool = AtomicBool::new(false);
+pub static SE2_DEPTH: AtomicI32 = AtomicI32::new(6);
+pub static SE2_K: AtomicI32 = AtomicI32::new(64);
+pub static SE2_DMAX: AtomicI32 = AtomicI32::new(6);
 pub static FLMR_K: AtomicI32 = AtomicI32::new(1600);
 pub static FLMR_OFF: AtomicI32 = AtomicI32::new(3000);
 const CORR_SIZE: usize = 16384;
@@ -1198,6 +1208,10 @@ pub fn init_experiments() {
     };
     num("AGGRO_FLMR_K", &FLMR_K);
     num("AGGRO_FLMR_OFF", &FLMR_OFF);
+    SE2.store(on("AGGRO_SE2"), Ordering::Relaxed);
+    num("AGGRO_SE2_DEPTH", &SE2_DEPTH);
+    num("AGGRO_SE2_K", &SE2_K);
+    num("AGGRO_SE2_DMAX", &SE2_DMAX);
 }
 
 #[inline(always)]
@@ -1333,7 +1347,7 @@ impl Searcher {
             capt_hist: Box::new([[[0; 6]; 64]; 12]),
             killers: [[None; 2]; MAX_PLY + 2],
             counter: Box::new([[None; 64]; 12]),
-            stack: [StackEntry { eval: EVAL_NONE, mv: None, cont: NO_CONT, excluded: None }; MAX_PLY + 4],
+            stack: [StackEntry { eval: EVAL_NONE, mv: None, cont: NO_CONT, excluded: None, dext: 0 }; MAX_PLY + 4],
             pv: Box::new([[None; MAX_PLY + 1]; MAX_PLY + 1]),
             pv_len: [0; MAX_PLY + 1],
             hashes: Vec::with_capacity(1024),
@@ -1932,6 +1946,7 @@ impl Searcher {
                     self.stack[ply].mv = None;
                     self.stack[ply].cont = NO_CONT;
                     self.hashes.push(hash);
+                    self.stack[ply + 1].dext = self.stack[ply].dext;
                     if self.nnue && self.acc_key[ply] == hash {
                         let (lo, hi) = self.acc.split_at_mut(ply + 1);
                         hi[0].v = lo[ply].v;
@@ -2138,22 +2153,40 @@ impl Searcher {
 
             // ---- extensions ----
             let mut ext = 0;
+            let se2 = SE2.load(Ordering::Relaxed);
             if !noprune(32) && !root
-                && depth >= 8
+                && depth >= if se2 { SE2_DEPTH.load(Ordering::Relaxed) } else { 8 }
                 && Some(m) == tt_move
                 && excluded.is_none()
                 && (ply as i32) < 2 * self.root_depth
             {
                 if let Some(e) = tt {
                     if e.depth >= depth - 3 && matches!(e.bound, Bound::Lower | Bound::Exact) && tt_score.abs() < MATE_BOUND {
-                        let s_beta = tt_score - 2 * depth;
+                        let s_beta = if se2 { tt_score - depth * SE2_K.load(Ordering::Relaxed) / 64 } else { tt_score - 2 * depth };
                         self.stack[ply].excluded = Some(m);
                         let s = self.search(board, (depth - 1) / 2, s_beta - 1, s_beta, ply, cut_node);
                         self.stack[ply].excluded = None;
                         if self.stop.load(Ordering::Relaxed) {
                             return 0;
                         }
-                        if s < s_beta {
+                        if se2 {
+                            let room = (self.stack[ply].dext as i32) < SE2_DMAX.load(Ordering::Relaxed);
+                            if s < s_beta {
+                                ext = if room && !pv_node && quiet && s < s_beta - 100 {
+                                    3
+                                } else if room && !pv_node && s < s_beta - 20 {
+                                    2
+                                } else {
+                                    1
+                                };
+                            } else if s_beta >= beta {
+                                return s_beta; // multi-cut
+                            } else if tt_score >= beta {
+                                ext = -2;
+                            } else if cut_node {
+                                ext = -1;
+                            }
+                        } else if s < s_beta {
                             ext = 1;
                         } else if s_beta >= beta {
                             return s_beta;
@@ -2175,6 +2208,9 @@ impl Searcher {
             {
                 ext = 1;
             }
+            // singular and sacrifice extensions together: at most +3 a move
+            let ext = ext.min(3);
+            self.stack[ply + 1].dext = self.stack[ply].dext + (ext >= 2) as u8;
             let new_depth = depth - 1 + ext;
             self.push_acc(board, m, &child, ply);
             self.stack[ply].mv = Some(m);
