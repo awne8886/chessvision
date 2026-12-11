@@ -1191,6 +1191,14 @@ pub static SE2_DMAX: AtomicI32 = AtomicI32::new(6);
 /// the node fails low. Off by default: AGGRO_PROBCUT=1.
 pub static PROBCUT: AtomicBool = AtomicBool::new(false);
 pub static PROBCUT_MARGIN: AtomicI32 = AtomicI32::new(200);
+/// Time management: AGGRO_TM_NODES=1 scales the soft limit by (1.6 - the share of the
+/// main thread's nodes spent on the best root move), clamped to [0.5, 1.6]; AGGRO_TM_TREND=1
+/// replaces the +30% on a falling score with a factor from the objective score's trend over
+/// the last three iterations (more time when it falls, less when it rises). With either on,
+/// Tal's look takes its share from the full allotment, not from the time the main search
+/// happened to use. Clock games only: movetime, nodes and depth are left alone.
+pub static TM_NODES: AtomicBool = AtomicBool::new(false);
+pub static TM_TREND: AtomicBool = AtomicBool::new(false);
 pub static FLMR_K: AtomicI32 = AtomicI32::new(1600);
 pub static FLMR_OFF: AtomicI32 = AtomicI32::new(3000);
 const CORR_SIZE: usize = 16384;
@@ -1217,6 +1225,8 @@ pub fn init_experiments() {
     num("AGGRO_FLMR_OFF", &FLMR_OFF);
     SE2.store(on("AGGRO_SE2"), Ordering::Relaxed);
     PROBCUT.store(on("AGGRO_PROBCUT"), Ordering::Relaxed);
+    TM_NODES.store(on("AGGRO_TM_NODES"), Ordering::Relaxed);
+    TM_TREND.store(on("AGGRO_TM_TREND"), Ordering::Relaxed);
     num("AGGRO_PROBCUT_MARGIN", &PROBCUT_MARGIN);
     num("AGGRO_SE2_DEPTH", &SE2_DEPTH);
     num("AGGRO_SE2_K", &SE2_K);
@@ -1314,6 +1324,8 @@ pub struct Searcher {
     second_looks: u32,
     /// correction history (see CORR_HIST): [stm][pawn key] and [stm][key colour][non-pawn key]
     corr_on: bool,
+    /// nodes spent under each root move (from*64+to) in this search (TM_NODES)
+    root_nodes: Vec<u64>,
     /// finer LMR (see FLMR) and its base table in 1/1024 ply
     flmr: bool,
     lmr_f: Box<[[i32; 64]; 64]>,
@@ -1382,6 +1394,7 @@ impl Searcher {
             // Plaskett's Puzzle and Amann's study were missed 3 times out of 3)
             corr_on: CORR_HIST.load(Ordering::Relaxed) && !deep(),
             flmr: FLMR.load(Ordering::Relaxed),
+            root_nodes: vec![0; 4096],
             lmr_f,
             corr_pawn: vec![0; 2 * CORR_SIZE],
             corr_np: vec![0; 4 * CORR_SIZE],
@@ -2349,6 +2362,7 @@ impl Searcher {
                 self.root_sac = sb > 12;
             }
             let (wa, wb) = (alpha - sb, beta - sb); // search window for this move
+            let nodes_before = self.nodes;
             let mut score;
             let full_sac = root && (sb > 12 || (tal && gives_check)) && SAC_FULL_DEPTH.load(Ordering::Relaxed) && deep();
             // at the root, when the best so far is a draw, every alternative gets its full depth:
@@ -2471,6 +2485,9 @@ impl Searcher {
             } else if sb != 0 && score >= self.sac.floor && score.abs() < MATE_BOUND {
                 score += sb;
                 sb_added = sb;
+            }
+            if root {
+                self.root_nodes[m.from as usize * 64 + m.to as usize] += self.nodes - nodes_before;
             }
             self.hashes.pop();
 
@@ -3378,6 +3395,10 @@ fn search_position_inner(
     let mut stability = 0;
     let mut prev_score = 0;
     let mut done_depth = 0;
+    let mut obj_scores: Vec<i32> = Vec::new();
+    let tm_nodes = TM_NODES.load(Ordering::Relaxed);
+    let tm_trend = TM_TREND.load(Ordering::Relaxed);
+    let clock_game = limits.soft.is_some() && limits.soft != limits.hard && limits.nodes.is_none() && limits.depth.is_none();
 
     TAL_MODE.store(false, Ordering::Relaxed);
     for depth in 1..=max_depth {
@@ -3452,8 +3473,25 @@ fn search_position_inner(
                 3 => 0.85,
                 _ => 0.7,
             };
-            if depth > 4 && best_score < prev_score - 30 {
+            if tm_trend && clock_game {
+                // the objective score (without the sacrifice bonus) against the last three
+                // iterations: falling means trouble, rising means the move is holding up
+                let obj = best_score - s.root_best_sb;
+                if depth > 4 && !obj_scores.is_empty() && obj.abs() < MATE_BOUND {
+                    let recent = &obj_scores[obj_scores.len().saturating_sub(3)..];
+                    let avg = recent.iter().sum::<i32>() as f64 / recent.len() as f64;
+                    factor *= (1.0 + (avg - obj as f64) / 100.0).clamp(0.8, 1.4);
+                }
+                obj_scores.push(obj);
+            } else if depth > 4 && best_score < prev_score - 30 {
                 factor *= 1.3;
+            }
+            if tm_nodes && clock_game && depth > 6 {
+                if let Some(bm) = best_move {
+                    let bn = s.root_nodes[bm.from as usize * 64 + bm.to as usize] as f64;
+                    let frac = bn / s.nodes.max(1) as f64;
+                    factor *= (1.6 - frac).clamp(0.5, 1.6);
+                }
             }
             if root_moves.len() == 1 {
                 factor = 0.1;
@@ -3616,6 +3654,13 @@ fn search_position_inner(
         let pct = look_pct as u32;
         // the sacrifices' share: what the main search kept back for them
         let mut sac_budget = if tal_cands.is_empty() { Duration::ZERO } else { used * pct / (100 - pct) };
+        if (tm_nodes || tm_trend) && !tal_cands.is_empty() {
+            // a main search that stopped early must not starve the look: its share comes
+            // from the full allotment (capped by the hard limit below)
+            if let Some(fs) = full_soft {
+                sac_budget = sac_budget.max(fs * pct / 100);
+            }
+        }
         let mut budget = sac_budget;
         if let Some(h) = full_hard {
             sac_budget = sac_budget.min(h.saturating_sub(used));
