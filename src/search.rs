@@ -2851,7 +2851,14 @@ fn search_position_inner(
     s.parent_stop = Some(Arc::clone(&gui_stop));
     s.sac = sac;
     if print_info && (sac.bonus != SACRIFICE_BONUS.load(Ordering::Relaxed) || sac.any) {
-        out!("info string sacrifice appetite {} (no sacrifice yet this game)", sac.bonus);
+        // (after a sacrifice the appetite drops to AFTER_SAC_BONUS, and this line used to say
+        // "no sacrifice yet" then too)
+        let why = if GAME_SACS[board.side_to_move() as usize].load(Ordering::Relaxed) > 0 {
+            "already sacrificed this game"
+        } else {
+            "no sacrifice yet this game"
+        };
+        out!("info string sacrifice appetite {} ({})", sac.bonus, why);
     }
     s.hashes = hist;
     s.root_color = board.side_to_move();
