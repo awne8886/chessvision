@@ -20,6 +20,7 @@ fn main() {
 
     // Optional: `aggro_chess bench` prints a fixed-depth node count / speed figure.
     search::init_eval_dump();
+    search::init_experiments();
     if std::env::var("AGGRO_DBGROOT").is_ok() {
         search::DBG_ROOT.store(true, std::sync::atomic::Ordering::Relaxed);
     }
@@ -539,6 +540,24 @@ mod tests {
         search::LAST_SCORE.store(0, Ordering::Relaxed);
         search::LAST_OBJ.store(0, Ordering::Relaxed);
         assert!(!p.win, "{:?}", p);
+    }
+
+    #[test]
+    fn a_window_beyond_mate_gets_a_score_in_range() {
+        let _g = crate::eval::test_lock();
+        // The sacrifice bonus shifts a move's window: with alpha at "mated in 5" and a bonus of
+        // 60, the child's null window lies above the best mate score there is. The child used
+        // to return that alpha (30054), and it reached the GUI as "score mate --27".
+        let b: Board = "r5k1/5ppp/8/8/6q1/5N2/3r4/4K2R b - - 0 50".parse().unwrap();
+        let tt = search::get_global_tt(16);
+        let stop = Arc::new(AtomicBool::new(false));
+        let nodes = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let mut s = search::Searcher::new(tt, stop, nodes, false);
+        let ply = 3;
+        let v = s.search(&b, 4, 30054, 30055, ply, true);
+        assert!(v <= search::MATE - ply as i32 - 1, "{}", v);
+        let v = s.search(&b, 4, -30055, -30054, ply, true);
+        assert!(v >= -search::MATE, "{}", v);
     }
 
     #[test]
