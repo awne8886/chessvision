@@ -1184,6 +1184,13 @@ pub static SE2: AtomicBool = AtomicBool::new(false);
 pub static SE2_DEPTH: AtomicI32 = AtomicI32::new(6);
 pub static SE2_K: AtomicI32 = AtomicI32::new(64);
 pub static SE2_DMAX: AtomicI32 = AtomicI32::new(6);
+/// ProbCut (Stockfish): at non-PV nodes from depth 5, a capture with SEE >= pc_beta - static
+/// eval that holds pc_beta = beta + AGGRO_PROBCUT_MARGIN (200) in qsearch and then in a
+/// depth - 4 search cuts the node. Never at the root, at the plies where the sacrifice bonus
+/// applies, in stalemate-box or zugzwang-guard nodes, in check, or when the hash table says
+/// the node fails low. Off by default: AGGRO_PROBCUT=1.
+pub static PROBCUT: AtomicBool = AtomicBool::new(false);
+pub static PROBCUT_MARGIN: AtomicI32 = AtomicI32::new(200);
 pub static FLMR_K: AtomicI32 = AtomicI32::new(1600);
 pub static FLMR_OFF: AtomicI32 = AtomicI32::new(3000);
 const CORR_SIZE: usize = 16384;
@@ -1209,6 +1216,8 @@ pub fn init_experiments() {
     num("AGGRO_FLMR_K", &FLMR_K);
     num("AGGRO_FLMR_OFF", &FLMR_OFF);
     SE2.store(on("AGGRO_SE2"), Ordering::Relaxed);
+    PROBCUT.store(on("AGGRO_PROBCUT"), Ordering::Relaxed);
+    num("AGGRO_PROBCUT_MARGIN", &PROBCUT_MARGIN);
     num("AGGRO_SE2_DEPTH", &SE2_DEPTH);
     num("AGGRO_SE2_K", &SE2_K);
     num("AGGRO_SE2_DMAX", &SE2_DMAX);
@@ -2066,6 +2075,56 @@ impl Searcher {
                 && eval::non_pawn_material(board, Color::Black) <= 850
                 && eval::material_balance(board, stm) <= 0
         };
+
+        // ---- ProbCut ----
+        if PROBCUT.load(Ordering::Relaxed)
+            && !root
+            && !pv_node
+            && !in_check
+            && depth >= 5
+            && excluded.is_none()
+            && sac_bonus == 0
+            && !boxed
+            && !disagree
+            && !threatened
+            && static_eval != EVAL_NONE
+            && beta.abs() < MATE_BOUND
+        {
+            let pc_beta = beta + PROBCUT_MARGIN.load(Ordering::Relaxed);
+            let fails_low = tt.map_or(false, |e| e.depth >= depth - 3 && tt_score < pc_beta && e.bound != Bound::None);
+            if !fails_low {
+                let mut cands: Vec<(i32, Move)> = Vec::new();
+                for i in 0..list.len {
+                    let m = list.moves[i];
+                    if (is_capture(board, m) || m.promotion == Some(Piece::Queen)) && see_ge(board, m, pc_beta - static_eval) {
+                        cands.push((list.scores[i], m));
+                    }
+                }
+                cands.sort_by(|a, b| b.0.cmp(&a.0));
+                for &(_, m) in &cands {
+                    let mut child = board.clone();
+                    child.play_unchecked(m);
+                    let piece = board.piece_on(m.from).unwrap();
+                    self.push_acc(board, m, &child, ply);
+                    self.stack[ply].mv = Some(m);
+                    self.stack[ply].cont = pc12(stm, piece) * 64 + m.to as usize;
+                    self.stack[ply + 1].dext = self.stack[ply].dext;
+                    self.hashes.push(hash);
+                    let mut v = -self.qsearch(&child, -pc_beta, -pc_beta + 1, ply + 1, 0);
+                    if v >= pc_beta {
+                        v = -self.search(&child, depth - 4, -pc_beta, -pc_beta + 1, ply + 1, !cut_node);
+                    }
+                    self.hashes.pop();
+                    if self.stop.load(Ordering::Relaxed) {
+                        return 0;
+                    }
+                    if v >= pc_beta && v.abs() < MATE_BOUND {
+                        self.tt.store(hash, Some(m), score_to_tt(v, ply), raw_eval, depth - 3, Bound::Lower);
+                        return v - (pc_beta - beta);
+                    }
+                }
+            }
+        }
 
         let root_filter: Vec<Move> = if !root {
             Vec::new()
