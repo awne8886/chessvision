@@ -1565,7 +1565,11 @@ impl Searcher {
             alpha = alpha.max(-MATE + ply as i32);
             beta = beta.min(MATE - ply as i32 - 1);
             if alpha >= beta {
-                return alpha;
+                // The sacrifice bonus shifts a move's window by up to a few hundred
+                // centipawns, so near a mate alpha can lie beyond the best score possible
+                // here: answer with that best score (a fail low still in range), not with
+                // alpha, which went up the tree as "mate --27".
+                return alpha.min(MATE - ply as i32 - 1);
             }
         }
 
