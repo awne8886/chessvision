@@ -279,7 +279,7 @@ Quick-gate positions "solved every time" by v4.7.0 (in every 30 s run of every n
 
 v4.7.0 against itself with the match settings, 300 games (150 pairs; a check of the setup and of the noise, not a gate: the SPRT bar of every candidate is relative to v4.7.0 in its own games, and a 3000-game self-match would cost about 8 hours): 144 / 19 / 137, Elo +8.1 ± 34.8, LLR 0.42. Pairs (LL, LD, WL+DD, WD, WW): [25, 9, 79, 8, 29]. Games with a sacrifice: 299 and 299 of 300 (99.7% and 99.7%). Unusual endings (time, crash, illegal): 0.
 
-**Pipeline status** (2026-12-10 22:51 UTC): 2026-12-10 22:51:07Z stage 1: full gate 'x_both_e4' (nets/s1/x_both/cand.e4.nnue)
+**Pipeline status** (2026-12-11 01:03 UTC): 2026-12-11 01:03:18Z stage 1: full gate 'x_anc30_e1' (nets/s1/x_anc30/cand.e1.nnue)
 
 ## Stage 1: 10,000,000 new positions
 
@@ -496,6 +496,38 @@ Validation losses are comparable only between runs on the same files (the anchor
 - Match: not played (the candidate had already failed: X1 4/8 (baseline 7/8)).
 - Scale: slope 0.9845 over 24391 positions of `data/s1/gen_0.bin` (every 100th).
 - Bench: 173072 nodes, 461525 nps (v4.7.0 binary on the same host: 170599 nodes, 506228 nps).
+
+**Statistical full gate `x_both_e4`** (`nets/s1/x_both/cand.e4.nnue`): **FAIL** — studies: P3 solved 16/24 (v4.7.0 24/24, and 40/40 in its earlier runs here; p = 0.0000)
+
+- Tests (fast): pass.
+- Tests (slow, AGGRO_SLOW_TESTS=1): pass.
+- Puzzles, the statistical gate: 24 runs of every study and 12 of every famous position at each limit, the candidate and v4.7.0 side by side; a position or a total fails when the candidate's count is lower than v4.7.0's at p < 0.02 (one-sided exact tests; against all of v4.7.0's runs on this machine where it has never missed). Totals: studies **220/264** (v4.7.0 216/264, p = 0.805), famous at 30 s **142/144** (144/144, p = 0.239), famous at 5 s **137/144** (135/144, p = 0.857).
+
+| Position | Limit | Candidate | v4.7.0 | p | Candidate's misses |
+|---|---|---|---|---|---|
+| P1 Plaskett, 1.Nf6+ | 30 s | 24/24 | 24/24 (+45/45 earlier) | 1.000 |  |
+| P1b Plaskett, 3.Bc2+ | 30 s | 24/24 | 24/24 | 1.000 |  |
+| P2 Topalov-Shirov, ...Bh3 | 30 s | 24/24 | 24/24 (+41/41 earlier) | 1.000 |  |
+| P3 Asauskas-Malisauskas, Qf6+ | 30 s | 16/24 ✗ | 24/24 (+40/40 earlier) | 0.000 | g3h3 ×8 |
+| P5 Penrose (fortress) | 30 s | draw 24/24 | draw 24/24 (+40/40 earlier) | 1.000 |  |
+| P6 Weird Check, 1.Rd6+ | 30 s | 22/24 | 24/24 (+41/41 earlier) | 0.070 | d4c4 ×2 |
+| P7 Friedel, 1.Ba4+ | 30 s | 24/24 | 24/24 (+40/40 earlier) | 1.000 |  |
+| P4 Salai, 1.f4 | 30 s | 24/24 | 24/24 (+44/44 earlier) | 1.000 |  |
+| X1 Amann, 1.Qd8 | 30 s | 20/24 | 14/24 | 0.988 | c7d7 ×4 |
+| X2 1.Nc6 | 30 s | 19/24 | 24/24 | 0.025 | b8d7 ×5 |
+| X3 1.Rxh1 | 30 s | 23/24 | 10/24 | 1.000 | h4b4 ×1 |
+| X4 Smyslov, 1.f6 | 30 s | 0/24 | 0/24 | 1.000 | c6c7 ×24 |
+| F9  | 30 s | 10/12 | 12/12 (+8/8 earlier) | 0.133 | g3h3 ×2 |
+| F9  | 5 s | 5/12 | 5/12 | 0.660 | g3h3 ×7 |
+| F10  | 5 s | 12/12 | 11/12 | 1.000 |  |
+| F12  | 5 s | 12/12 | 11/12 | 1.000 |  |
+
+Famous positions both solved in every run: 20 of 24 (position × limit).
+
+- Check of the gate, not part of it: v4.7.0's odd-numbered runs judged against its even-numbered ones by the same rules (half the runs): pass.
+- Match: not played (the candidate had already failed: studies: P3 solved 16/24 (v4.7.0 24/24, and 40/40 in its earlier runs here; p = 0.0000)).
+- Scale: slope 0.9845 over 24391 positions of `data/s1/gen_0.bin` (every 100th).
+- Bench: 173072 nodes, 471585 nps (v4.7.0 binary on the same host: 170599 nodes, 495927 nps).
 
 **Decision: stopped.** Every candidate of this stage failed (above); `aggro.nnue` stays the last accepted net.
 
