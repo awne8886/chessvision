@@ -100,7 +100,7 @@ def score_white(info, turn):
     return sc.white().score(mate_score=100000)
 
 
-def play_game(engines, names, fen, base, inc, max_plies=300):
+def play_game(engines, names, fen, base, inc, max_plies=300, movetime=0.0):
     """engines = (white_engine, black_engine). Returns (result str, moves, reason)."""
     board = chess.Board(fen)
     start = board.copy()
@@ -119,13 +119,18 @@ def play_game(engines, names, fen, base, inc, max_plies=300):
             res, reason = "1/2-1/2", "max plies"
             break
         eng = engines[0] if board.turn == chess.WHITE else engines[1]
-        lim = chess.engine.Limit(white_clock=clock[chess.WHITE], black_clock=clock[chess.BLACK],
-                                 white_inc=inc, black_inc=inc)
+        if movetime > 0:
+            lim = chess.engine.Limit(time=movetime)
+        else:
+            lim = chess.engine.Limit(white_clock=clock[chess.WHITE], black_clock=clock[chess.BLACK],
+                                     white_inc=inc, black_inc=inc)
         t0 = time.perf_counter()
         r = eng.play(board, lim, info=chess.engine.INFO_SCORE)
         used = time.perf_counter() - t0
         clock[board.turn] -= used
-        if clock[board.turn] < 0:
+        if movetime > 0:
+            clock[board.turn] = base  # no clock: a fixed time per move
+        elif clock[board.turn] < 0:
             res = "0-1" if board.turn == chess.WHITE else "1-0"
             reason = "time forfeit"
             break
@@ -148,14 +153,14 @@ def play_game(engines, names, fen, base, inc, max_plies=300):
 
 
 def worker(args):
-    (idx, fen, a_path, b_path, env_a, env_b, base, inc, hash_mb) = args
+    (idx, fen, a_path, b_path, env_a, env_b, base, inc, hash_mb, movetime) = args
     ea = open_engine(a_path, parse_env(env_a), hash_mb)
     eb = open_engine(b_path, parse_env(env_b), hash_mb)
     out = []
     try:
         for a_white in (True, False):
             engines = (ea, eb) if a_white else (eb, ea)
-            res, start, moves, reason = play_game(engines, None, fen, base, inc)
+            res, start, moves, reason = play_game(engines, None, fen, base, inc, movetime=movetime)
             sacs = count_sacrifices(start, moves)
             a_col = chess.WHITE if a_white else chess.BLACK
             a_score = {"1-0": 1.0, "0-1": 0.0}.get(res, 0.5)
@@ -173,6 +178,20 @@ def worker(args):
 def elo(p):
     p = min(max(p, 1e-6), 1 - 1e-6)
     return -400 * math.log10(1 / p - 1)
+
+
+def elo_ci(games):
+    """(Elo, 95% low, 95% high) from the pentanomial pair scores, or None with < 2 pairs."""
+    pairs = {}
+    for g in games:
+        pairs.setdefault(g["idx"], []).append(g["a_score"])
+    ps = [sum(v) / 2 for v in pairs.values() if len(v) == 2]
+    if len(ps) < 2:
+        return None
+    mu = sum(ps) / len(ps)
+    var = sum((x - mu) ** 2 for x in ps) / (len(ps) - 1)
+    se = math.sqrt(var / len(ps))
+    return elo(mu), elo(mu - 1.96 * se), elo(mu + 1.96 * se)
 
 
 def summary(games, name_a, name_b):
@@ -204,10 +223,16 @@ def summary(games, name_a, name_b):
     for g in games:
         reasons[g["reason"]] = reasons.get(g["reason"], 0) + 1
     plies = sum(g["plies"] for g in games) / n
+    # score in the games where each side sacrificed (better-chosen sacrifices win more of them)
+    wa = [g["a_score"] for g in games if g["sac_a"] > 0]
+    wb = [1.0 - g["a_score"] for g in games if g["sac_b"] > 0]
+    fa = f"{100*sum(wa)/len(wa):.1f}%" if wa else "n/a"
+    fb = f"{100*sum(wb)/len(wb):.1f}%" if wb else "n/a"
     return (f"{name_a} vs {name_b}: {n} games  +{w} ={d} -{l}  score {100*score:.1f}%  "
             f"Elo {elo(score):+.1f} ({ci})\n"
             f"  games with a sacrifice: {name_a} {ga}/{n} ({100*ga/n:.0f}%), {name_b} {gb}/{n} ({100*gb/n:.0f}%)\n"
             f"  sacrifices per game:    {name_a} {sa:.2f}, {name_b} {sb:.2f}\n"
+            f"  score when it sacrificed: {name_a} {fa} ({len(wa)} games), {name_b} {fb} ({len(wb)} games)\n"
             f"  avg plies {plies:.0f}; endings {reasons}")
 
 
@@ -227,6 +252,10 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--pgn", default="")
     ap.add_argument("--log", default="")
+    ap.add_argument("--movetime", type=float, default=0.0,
+                    help="seconds per move instead of a clock (--tc is then ignored)")
+    ap.add_argument("--stop-fail", type=int, default=0,
+                    help="from this many pairs on, stop early once the 95%% upper bound of A's Elo is below 0")
     args = ap.parse_args()
 
     base_s, inc_s = args.tc.split("+")
@@ -235,7 +264,8 @@ def main():
     rnd = random.Random(args.seed)
     rnd.shuffle(fens)
     fens = (fens * (args.pairs // max(1, len(fens)) + 1))[: args.pairs]
-    jobs = [(i, f, args.a, args.b, args.envA, args.envB, base, inc, args.hash) for i, f in enumerate(fens)]
+    jobs = [(i, f, args.a, args.b, args.envA, args.envB, base, inc, args.hash, args.movetime)
+            for i, f in enumerate(fens)]
 
     games = []
     log = open(args.log, "a") if args.log else None
@@ -250,6 +280,11 @@ def main():
                 log.flush()
             if (k + 1) % 10 == 0 or k + 1 == len(jobs):
                 print(f"[{time.time()-t0:.0f}s] {summary(games, args.nameA, args.nameB)}", flush=True)
+                ci = elo_ci(games)
+                if args.stop_fail and k + 1 >= args.stop_fail and ci and ci[2] < 0:
+                    print(f"stopped early after {k+1} pairs: the 95% upper bound ({ci[2]:+.1f}) is below 0", flush=True)
+                    pool.terminate()
+                    break
 
     if args.pgn:
         with open(args.pgn, "w") as f:

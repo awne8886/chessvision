@@ -6,7 +6,9 @@ UCI move in field c3 (the suites put the solution there too). A position with ne
 fortress: its test, in field c2, is that the score is not lost) is shown as "----" with the score
 and not counted. Each position gets a fresh
 `ucinewgame` (so one position's score does not carry into the next) and `go movetime`.
-usage: tools/epd_run.py <engine> <movetime ms> <file.epd>... [--threads N]
+usage: tools/epd_run.py <engine> <movetime ms> <file.epd>... [--threads N] [--nobook]
+--nobook switches off the Polyglot book (BookPath): otherwise famous.epd's Evans Gambit position
+(6.Bxf7+) is decided by the book's random pick rather than by the search.
 """
 import subprocess, sys, re
 import chess
@@ -15,6 +17,9 @@ args = [a for a in sys.argv[1:]]
 threads = "1"
 if "--threads" in args:
     i = args.index("--threads"); threads = args[i + 1]; del args[i:i + 2]
+nobook = "--nobook" in args
+if nobook:
+    args.remove("--nobook")
 engine, movetime, files = args[0], int(args[1]), args[2:]
 
 def fields(line):
@@ -24,7 +29,10 @@ def fields(line):
 
 p = subprocess.Popen([engine], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
 def send(s): p.stdin.write(s + "\n"); p.stdin.flush()
-send("uci"); send(f"setoption name Threads value {threads}"); send("isready")
+send("uci"); send(f"setoption name Threads value {threads}")
+if nobook:
+    send("setoption name BookPath value /nonexistent.bin")
+send("isready")
 while p.stdout.readline().strip() != "readyok": pass
 solved = total = 0
 for f in files:
