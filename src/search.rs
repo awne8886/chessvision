@@ -1167,6 +1167,13 @@ pub static KEEP_HIST: AtomicBool = AtomicBool::new(false);
 /// reduction at nodes that were once on a principal variation (ttPv bit in the hash table).
 /// Off by default: AGGRO_FLMR=1. AGGRO_FLMR_K / AGGRO_FLMR_OFF override k and the offset.
 pub static FLMR: AtomicBool = AtomicBool::new(false);
+/// Quiescence search (Stockfish): the TT move first, captures ordered by MVV + capture
+/// history, futility that spares captures giving check, and captures into the enemy king
+/// zone tried even when they lose material (at the first qsearch ply, as the quiet checks).
+/// Off by default: AGGRO_QS2=1. AGGRO_QSBLEND=1 (separate): a stand-pat fail high returns
+/// (stand pat + beta) / 2.
+pub static QS2: AtomicBool = AtomicBool::new(false);
+pub static QS_BLEND: AtomicBool = AtomicBool::new(false);
 pub static FLMR_K: AtomicI32 = AtomicI32::new(1600);
 pub static FLMR_OFF: AtomicI32 = AtomicI32::new(3000);
 const CORR_SIZE: usize = 16384;
@@ -1182,6 +1189,8 @@ pub fn init_experiments() {
     CORR_HIST.store(on("AGGRO_CORR"), Ordering::Relaxed);
     KEEP_HIST.store(on("AGGRO_KEEPHIST"), Ordering::Relaxed);
     FLMR.store(on("AGGRO_FLMR"), Ordering::Relaxed);
+    QS2.store(on("AGGRO_QS2"), Ordering::Relaxed);
+    QS_BLEND.store(on("AGGRO_QSBLEND"), Ordering::Relaxed);
     let num = |k: &str, a: &AtomicI32| {
         if let Some(v) = std::env::var(k).ok().and_then(|v| v.parse().ok()) {
             a.store(v, Ordering::Relaxed);
@@ -2530,12 +2539,17 @@ impl Searcher {
                 }
             }
             if best_score >= beta {
+                if QS_BLEND.load(Ordering::Relaxed) && best_score.abs() < MATE_BOUND && beta.abs() < MATE_BOUND {
+                    return (best_score + beta) / 2;
+                }
                 return best_score;
             }
             if best_score > alpha {
                 alpha = best_score;
             }
         }
+        let qs2 = QS2.load(Ordering::Relaxed);
+        let tt_move = if qs2 { tt.and_then(|e| e.mv) } else { None };
 
         // generate moves
         let mut list = MoveList::new();
@@ -2586,10 +2600,17 @@ impl Searcher {
             false
         });
 
-        // order: captures by MVV-LVA, then checks
+        // order: captures by MVV-LVA, then checks (QS2: the TT move first, then captures by
+        // MVV + capture history)
         for i in 0..list.len {
             let m = list.moves[i];
-            list.scores[i] = if is_capture(board, m) {
+            list.scores[i] = if qs2 && Some(m) == tt_move {
+                1_000_000
+            } else if qs2 && is_capture(board, m) {
+                let v = captured_piece(board, m);
+                let a = board.piece_on(m.from).unwrap();
+                100_000 + SEE_VALUE[v as usize] * 10 + self.capt_hist[pc12(stm, a)][m.to as usize][v as usize] / 16
+            } else if is_capture(board, m) {
                 let v = captured_piece(board, m);
                 let a = board.piece_on(m.from).unwrap();
                 100_000 + SEE_VALUE[v as usize] * 10 - SEE_VALUE[a as usize] / 10
@@ -2613,6 +2634,51 @@ impl Searcher {
                     if p != Piece::Queen {
                         continue;
                     }
+                }
+                if qs2 {
+                    let mut child = board.clone();
+                    child.play_unchecked(m);
+                    let check = !child.checkers().is_empty();
+                    if capture && !check && m.promotion.is_none() {
+                        // futility: a capture that doesn't check and can't reach alpha even
+                        // with the captured piece and a margin
+                        let futility_base = static_eval + 200;
+                        let gain = SEE_VALUE[captured_piece(board, m) as usize];
+                        if futility_base + gain <= alpha {
+                            continue;
+                        }
+                        if futility_base <= alpha && !see_ge(board, m, 1) {
+                            continue;
+                        }
+                    }
+                    // material-losing captures are skipped, except captures into the enemy
+                    // king zone at the first qsearch ply (they may be sacrifices)
+                    if !see_ge(board, m, 0)
+                        && !(capture && qply == 0 && eval::king_zone(board, them) & m.to.bitboard().0 != 0)
+                    {
+                        continue;
+                    }
+                    if !capture && m.promotion.is_none() && !check {
+                        continue;
+                    }
+                    self.push_acc(board, m, &child, ply);
+                    self.stack[ply].mv = Some(m);
+                    self.stack[ply].cont = pc12(stm, board.piece_on(m.from).unwrap()) * 64 + m.to as usize;
+                    let score = -self.qsearch(&child, -beta, -alpha, ply + 1, qply + 1);
+                    if self.stop.load(Ordering::Relaxed) {
+                        return 0;
+                    }
+                    if score > best_score {
+                        best_score = score;
+                        if score > alpha {
+                            best_move = Some(m);
+                            if score >= beta {
+                                break;
+                            }
+                            alpha = score;
+                        }
+                    }
+                    continue;
                 }
                 if capture {
                     // delta pruning
