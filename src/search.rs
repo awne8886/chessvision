@@ -53,6 +53,8 @@ pub struct TTData {
     pub eval: i32,
     pub depth: i32,
     pub bound: Bound,
+    /// the position was on a principal variation when stored (ttPv, AGGRO_FLMR only)
+    pub pv: bool,
 }
 
 struct TTEntry {
@@ -86,7 +88,8 @@ fn pack_move(mv: Option<Move>) -> u64 {
 }
 
 fn unpack_move(v: u64) -> Option<Move> {
-    let v = v & 0xFFFF;
+    // bit 15 is the ttPv flag, not part of the move
+    let v = v & 0x7FFF;
     if v == 0 {
         return None;
     }
@@ -148,6 +151,7 @@ impl TranspositionTable {
                 3 => Bound::Exact,
                 _ => Bound::None,
             },
+            pv: data & (1 << 15) != 0,
         }
     }
 
@@ -165,6 +169,12 @@ impl TranspositionTable {
     }
 
     pub fn store(&self, hash: u64, mv: Option<Move>, score: i32, eval: i32, depth: i32, bound: Bound) {
+        self.store_pv(hash, mv, score, eval, depth, bound, false);
+    }
+
+    /// `store` with the ttPv flag (only ever set with AGGRO_FLMR, so the table is unchanged without it)
+    #[allow(clippy::too_many_arguments)]
+    pub fn store_pv(&self, hash: u64, mv: Option<Move>, score: i32, eval: i32, depth: i32, bound: Bound, pv: bool) {
         let b = self.bucket(hash);
         let age = self.age.load(Ordering::Relaxed) as u64;
         let mut target = b;
@@ -184,7 +194,9 @@ impl TranspositionTable {
                     return;
                 }
                 let mv = mv.or(old.mv);
-                self.write(b + i, hash, mv, score, eval, depth, bound, age);
+                // a quiescence or eval-only store keeps the ttPv flag of the entry it updates
+                let pv = pv || (old.pv && depth <= 0);
+                self.write(b + i, hash, mv, score, eval, depth, bound, age, pv);
                 return;
             }
             let old_age = (data >> 58) & 63;
@@ -196,12 +208,13 @@ impl TranspositionTable {
                 target = b + i;
             }
         }
-        self.write(target, hash, mv, score, eval, depth, bound, age);
+        self.write(target, hash, mv, score, eval, depth, bound, age, pv);
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn write(&self, i: usize, hash: u64, mv: Option<Move>, score: i32, eval: i32, depth: i32, bound: Bound, age: u64) {
+    fn write(&self, i: usize, hash: u64, mv: Option<Move>, score: i32, eval: i32, depth: i32, bound: Bound, age: u64, pv: bool) {
         let data = pack_move(mv)
+            | ((pv as u64) << 15)
             | (((score.clamp(-32000, 32000) as i16) as u16 as u64) << 16)
             | (((eval.clamp(-32001, 32000) as i16) as u16 as u64) << 32)
             | (((depth.clamp(-1, 127) as i8) as u8 as u64) << 48)
@@ -1149,6 +1162,13 @@ pub static CORR_HIST: AtomicBool = AtomicBool::new(false);
 /// Keep the history tables (and correction history) from one move of a game to the next,
 /// halved, instead of starting every search empty. Off by default: AGGRO_KEEPHIST=1.
 pub static KEEP_HIST: AtomicBool = AtomicBool::new(false);
+/// Finer LMR (Stockfish): reductions in 1/1024 ply, a continuous history term
+/// (statScore = 2 main + 2 continuation histories, capture history for captures) and less
+/// reduction at nodes that were once on a principal variation (ttPv bit in the hash table).
+/// Off by default: AGGRO_FLMR=1. AGGRO_FLMR_K / AGGRO_FLMR_OFF override k and the offset.
+pub static FLMR: AtomicBool = AtomicBool::new(false);
+pub static FLMR_K: AtomicI32 = AtomicI32::new(1600);
+pub static FLMR_OFF: AtomicI32 = AtomicI32::new(3000);
 const CORR_SIZE: usize = 16384;
 const CORR_GRAIN: i32 = 256;
 const CORR_SCALE: i32 = 256;
@@ -1161,6 +1181,14 @@ pub fn init_experiments() {
     let on = |k: &str| std::env::var(k).map_or(false, |v| v != "0" && !v.is_empty());
     CORR_HIST.store(on("AGGRO_CORR"), Ordering::Relaxed);
     KEEP_HIST.store(on("AGGRO_KEEPHIST"), Ordering::Relaxed);
+    FLMR.store(on("AGGRO_FLMR"), Ordering::Relaxed);
+    let num = |k: &str, a: &AtomicI32| {
+        if let Some(v) = std::env::var(k).ok().and_then(|v| v.parse().ok()) {
+            a.store(v, Ordering::Relaxed);
+        }
+    };
+    num("AGGRO_FLMR_K", &FLMR_K);
+    num("AGGRO_FLMR_OFF", &FLMR_OFF);
 }
 
 #[inline(always)]
@@ -1254,6 +1282,9 @@ pub struct Searcher {
     second_looks: u32,
     /// correction history (see CORR_HIST): [stm][pawn key] and [stm][key colour][non-pawn key]
     corr_on: bool,
+    /// finer LMR (see FLMR) and its base table in 1/1024 ply
+    flmr: bool,
+    lmr_f: Box<[[i32; 64]; 64]>,
     corr_pawn: Vec<i32>,
     corr_np: Vec<i32>,
 }
@@ -1269,6 +1300,12 @@ impl Searcher {
         for d in 1..64 {
             for m in 1..64 {
                 lmr[d][m] = (0.75 + (d as f64).ln() * (m as f64).ln() / 2.25) as i32;
+            }
+        }
+        let mut lmr_f = Box::new([[0i32; 64]; 64]);
+        for d in 1..64 {
+            for m in 1..64 {
+                lmr_f[d][m] = ((0.75 + (d as f64).ln() * (m as f64).ln() / 2.25) * 1024.0) as i32;
             }
         }
         Self {
@@ -1312,6 +1349,8 @@ impl Searcher {
             // the values the studies hang on, and a learned correction moved them (with it,
             // Plaskett's Puzzle and Amann's study were missed 3 times out of 3)
             corr_on: CORR_HIST.load(Ordering::Relaxed) && !deep(),
+            flmr: FLMR.load(Ordering::Relaxed),
+            lmr_f,
             corr_pawn: vec![0; 2 * CORR_SIZE],
             corr_np: vec![0; 4 * CORR_SIZE],
         }
@@ -1552,6 +1591,19 @@ impl Searcher {
         s
     }
 
+    /// Stockfish's statScore for LMR (FLMR): 2 x main history + both continuation histories
+    /// for a quiet move, capture history for a capture.
+    fn stat_score(&self, board: &Board, m: Move, ply: usize, quiet: bool) -> i32 {
+        let stm = board.side_to_move();
+        let p = board.piece_on(m.from).unwrap();
+        if quiet {
+            self.history[stm as usize][m.from as usize][m.to as usize] + self.quiet_score(board, m, ply)
+        } else {
+            let victim = captured_piece(board, m);
+            self.capt_hist[pc12(stm, p)][m.to as usize][victim as usize]
+        }
+    }
+
     fn score_moves(&self, board: &Board, list: &mut MoveList, tt_move: Option<Move>, ply: usize) {
         let stm = board.side_to_move();
         let them = !stm;
@@ -1730,6 +1782,8 @@ impl Searcher {
         let tt = if excluded.is_none() { self.tt.probe(hash) } else { None };
         let tt_move = tt.and_then(|e| e.mv).filter(|&m| board.is_legal(m));
         let tt_score = tt.map(|e| score_from_tt(e.score, ply)).unwrap_or(-INF);
+        // ttPv: this position is or once was on a principal variation (FLMR only)
+        let tt_pv = self.flmr && (pv_node || tt.map_or(false, |e| e.pv));
 
         if let Some(e) = tt {
             if !pv_node && !noprune(64) && e.depth >= depth && board.halfmove_clock() < 90 {
@@ -2236,6 +2290,28 @@ impl Searcher {
                 if egl > 0 && minor_ending(board) {
                     r -= egl;
                 }
+                if self.flmr {
+                    // The same reduction in 1/1024 ply: the base is not truncated, the history
+                    // term is continuous, and ttPv nodes are reduced less. Every adjustment
+                    // above is kept (in whole plies); only the history term is replaced.
+                    let k = FLMR_K.load(Ordering::Relaxed);
+                    let mut rf = self.lmr_f[depth.min(63) as usize][move_count.min(63)]
+                        - 1024 * self.lmr[depth.min(63) as usize][move_count.min(63)]
+                        + 1024 * r;
+                    if quiet {
+                        rf += 1024 * (hist / 8000); // undo the integer history term
+                        let stat = self.stat_score(board, m, ply, true) - FLMR_OFF.load(Ordering::Relaxed);
+                        rf -= stat * k / 16384;
+                    } else if capture {
+                        let stat = self.stat_score(board, m, ply, false) * k / 16384;
+                        // a capture into the king zone is a sacrifice: history only ever helps it
+                        rf -= if ezone & m.to.bitboard().0 != 0 { stat.max(0) } else { stat };
+                    }
+                    if tt_pv {
+                        rf -= 1024;
+                    }
+                    r = rf.div_euclid(1024);
+                }
                 let d = (new_depth - r).clamp(1, new_depth.max(1));
                 score = -self.search(&child, d, -wa - 1, -wa, ply + 1, true);
                 if score > wa && d < new_depth {
@@ -2374,7 +2450,7 @@ impl Searcher {
             {
                 self.update_correction(board, raw_eval, best_score, depth);
             }
-            self.tt.store(hash, best_move, score_to_tt(best_score, ply), raw_eval, depth, bound);
+            self.tt.store_pv(hash, best_move, score_to_tt(best_score, ply), raw_eval, depth, bound, tt_pv);
         }
         best_score
     }
