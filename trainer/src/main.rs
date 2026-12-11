@@ -6,6 +6,9 @@
 //!
 //! train <out.nnue> <epochs> <lr> <wdl> <file>...   train and write a quantised net
 //! eval  <net.nnue> <fen>                            quantised evaluation of a position
+//!
+//! Environment for `train`: THREADS (default 2); KEEP_EPOCHS=1 also writes every epoch's net
+//! as `<out stem>.e<N>.nnue` and `.e<N>.f32` (`<out>` itself is still overwritten each epoch).
 
 use std::io::{Read, Write};
 
@@ -348,6 +351,7 @@ fn train(args: &[String]) {
     let threads = std::env::var("THREADS").ok().and_then(|s| s.parse().ok()).unwrap_or(2usize);
     let batch = 16384usize;
     let freeze_ft = std::env::var("FREEZE_FT").is_ok();
+    let keep_epochs = std::env::var("KEEP_EPOCHS").map_or(false, |v| v != "0");
     let train_buckets: Option<Vec<usize>> = std::env::var("TRAIN_BUCKETS").ok().map(|v| v.split(',').filter_map(|x| x.trim().parse().ok()).collect());
 
     let (data, wdl_of, rep_of) = load(&files, wdl_w);
@@ -471,6 +475,13 @@ fn train(args: &[String]) {
         );
         write_quantised(&net, out);
         save_float(&net, &format!("{}.f32", out));
+        // KEEP_EPOCHS=1 also keeps every epoch's net (out "cand.nnue" -> "cand.e1.nnue" and
+        // "cand.e1.f32"), so that checkpoints can be tested one by one after the run
+        if keep_epochs {
+            let stem = out.strip_suffix(".nnue").unwrap_or(out);
+            write_quantised(&net, &format!("{}.e{}.nnue", stem, epoch + 1));
+            save_float(&net, &format!("{}.e{}.f32", stem, epoch + 1));
+        }
     }
 }
 

@@ -2,3 +2,8 @@
 /trainer/target
 /target-android
 /target-arm
+/data/
+/nets/
+__pycache__/
+# fastchess writes its resume state here during a match
+/config.json
