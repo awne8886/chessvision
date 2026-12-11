@@ -1164,6 +1164,11 @@ pub static CORR_HIST: AtomicBool = AtomicBool::new(false);
 /// Keep the history tables (and correction history) from one move of a game to the next,
 /// halved, instead of starting every search empty. Off by default: AGGRO_KEEPHIST=1.
 pub static KEEP_HIST: AtomicBool = AtomicBool::new(false);
+/// KEEP_HIST variants: the divisor applied to the kept tables (AGGRO_KEEPHIST_DIV, 2), and
+/// helper threads starting from a copy too (AGGRO_KEEPHIST_HELPERS=1; otherwise only the
+/// main thread does).
+pub static KEEP_HIST_DIV: AtomicI32 = AtomicI32::new(2);
+pub static KEEP_HIST_HELPERS: AtomicBool = AtomicBool::new(false);
 /// Finer LMR (Stockfish): reductions in 1/1024 ply, a continuous history term
 /// (statScore = 2 main + 2 continuation histories, capture history for captures) and less
 /// reduction at nodes that were once on a principal variation (ttPv bit in the hash table).
@@ -1226,6 +1231,8 @@ pub fn init_experiments() {
     SE2.store(on("AGGRO_SE2"), Ordering::Relaxed);
     PROBCUT.store(on("AGGRO_PROBCUT"), Ordering::Relaxed);
     TM_NODES.store(on("AGGRO_TM_NODES"), Ordering::Relaxed);
+    num("AGGRO_KEEPHIST_DIV", &KEEP_HIST_DIV);
+    KEEP_HIST_HELPERS.store(on("AGGRO_KEEPHIST_HELPERS"), Ordering::Relaxed);
     TM_TREND.store(on("AGGRO_TM_TREND"), Ordering::Relaxed);
     num("AGGRO_PROBCUT_MARGIN", &PROBCUT_MARGIN);
     num("AGGRO_SE2_DEPTH", &SE2_DEPTH);
@@ -1441,20 +1448,33 @@ impl Searcher {
 
     /// Take over the tables the previous search of this game left (KEEP_HIST), aged.
     fn load_kept(&mut self) {
-        if let Some(k) = KEPT.lock().unwrap().take() {
+        // AGGRO_KEEPHIST_HELPERS: the tables stay in place for the helper threads to copy
+        let k = if KEEP_HIST_HELPERS.load(Ordering::Relaxed) {
+            KEPT.lock().unwrap().as_ref().map(|k| KeptTables {
+                history: k.history.clone(),
+                cont_hist: k.cont_hist.clone(),
+                capt_hist: k.capt_hist.clone(),
+                corr_pawn: k.corr_pawn.clone(),
+                corr_np: k.corr_np.clone(),
+            })
+        } else {
+            KEPT.lock().unwrap().take()
+        };
+        if let Some(k) = k {
+            let div = KEEP_HIST_DIV.load(Ordering::Relaxed).max(1);
             self.history = k.history;
             self.cont_hist = k.cont_hist;
             self.capt_hist = k.capt_hist;
             self.corr_pawn = k.corr_pawn;
             self.corr_np = k.corr_np;
             for v in self.history.iter_mut().flatten().flatten() {
-                *v /= 2;
+                *v /= div;
             }
             for v in self.cont_hist.iter_mut() {
-                *v /= 2;
+                *v /= div as i16;
             }
             for v in self.capt_hist.iter_mut().flatten().flatten() {
-                *v /= 2;
+                *v /= div;
             }
         }
     }
@@ -3373,6 +3393,9 @@ fn search_position_inner(
         let nodes = Arc::clone(&nodes);
         let Some(handle) = spawn_search_thread(move || {
             let mut s = Searcher::new(tt, stop, nodes, false);
+            if KEEP_HIST.load(Ordering::Relaxed) && KEEP_HIST_HELPERS.load(Ordering::Relaxed) {
+                s.load_kept();
+            }
             s.sac = sac;
             s.hashes = h;
             s.root_color = b.side_to_move();
