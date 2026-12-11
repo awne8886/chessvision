@@ -13,6 +13,8 @@ usage: explore.py dense      dump denser puzzle trees (every 100th evaluated pos
        explore.py run        train and screen the variants, quick-gate the survivors
        explore.py run2       round 2: more anchored variants, a wider screen
        explore.py run3       round 3: denser anchors of X1's tree, X1 screened twice
+       explore.py run4       round 4: anchors between none and x30, screened, quick-gated, then
+                             the statistical full gate (at most 3); a pass goes on to Stage 2
        explore.py gate <tag> <epoch>   the official full gate for one checkpoint (0: a blend)
        explore.py status
 """
@@ -242,9 +244,103 @@ def run3():
     log("round 3 done")
 
 
+# round 4 (chosen by the user on 11 December, after the statistical gate failed x_both e4 on P3
+# and x_anc30 e1 on the match, -9.7 Elo): anchors between the plain fine-tune (none: +20 Elo in
+# 600 games, but P1 and P4 lost) and x_anc30 (the trees x30, 53% of every epoch's samples:
+# puzzles kept, -10 Elo). The trees x10 (28%) and x20 (43%) at the plan's rate, every epoch
+# kept. P3 joins the screen. Checkpoints that pass the screen go to the quick gate; those that
+# pass it to the statistical full gate, in the order fixed here before any result: less anchor
+# weight first, then the later epoch first; at most MAX_GATES4, stopping at the first pass.
+VARIANTS4 = [
+    ("mid10", 1e-4, 4, (f"anchor=1,rep=10@{P.ANCHORS}",)),
+    ("mid20", 1e-4, 4, (f"anchor=1,rep=20@{P.ANCHORS}",)),
+]
+SCREEN4 = SCREEN2 + ["P3"]
+MAX_GATES4 = 3
+
+
+def screen4(nnue, d):
+    """SCREEN4 once each at 30 s, X1 a second time (X1b) and the famous positions at 5 s, in one
+    pool of 3 processes."""
+    done = os.path.join(d, "screen.json")
+    if os.path.exists(done):
+        return P.jload(done)
+    os.makedirs(d, exist_ok=True)
+    lines = P.epd_lines(SCREEN4)
+    jobs = []
+    for k in range(P.PAR):
+        f = os.path.join(d, f"screen_{k}.epd")
+        open(f, "w").writelines(lines[k::P.PAR])
+        jobs.append((P.MS30, [f], os.path.join(d, f"screen_{k}.txt")))
+    f = os.path.join(d, "x1b.epd")
+    open(f, "w").writelines(P.epd_lines(["X1"]))
+    jobs.append((P.MS30, [f], os.path.join(d, "x1b.txt")))
+    jobs.append((P.MS5, P.FAM, os.path.join(d, "f5.txt")))
+    env = P.env_without_net(AGGRO_NET=nnue)
+    with ThreadPoolExecutor(P.PAR) as ex:
+        list(ex.map(lambda j: P.epd_job(P.ENG, j[0], j[1], j[2], env), jobs))
+    res = {}
+    for _, _, o in jobs[:P.PAR]:
+        res.update(P.parse_epd(o))
+    res["X1b"] = P.parse_epd(jobs[P.PAR][2])["X1"]
+    f5 = P.parse_epd(jobs[-1][2])
+    res["f5"] = {"st": "OK" if all(r["st"] == "OK" for r in f5.values()) else "MISS",
+                 "mv": f"{sum(r['st'] == 'OK' for r in f5.values())}/12", "score": ""}
+    P.jsave(done, res)
+    return res
+
+
+def passed4(s):
+    return (s is not None and all(s.get(p, {}).get("st") == "OK" for p in SCREEN4 + ["X1b"])
+            and int(s["f5"]["mv"].split("/")[0]) >= 11)
+
+
+def run4():
+    for name, lr, epochs, extra in VARIANTS4:
+        tag = f"x_{name}"
+        tr = P.train(1, tag, PARENT, lr, epochs, extra)
+        for e in tr["epochs"]:
+            k = e["epoch"]
+            s = screen4(os.path.join(X, tag, f"cand.e{k}.nnue"), os.path.join(X, tag, f"scr_e{k}"))
+            log(f"{tag} e{k} (val {e['val']:.6f}): " + " ".join(f"{p} {s[p]['st'].strip()} {s[p]['mv']}" for p in SCREEN4 + ["X1b", "f5"]))
+    cands = []
+    for name, *_ in VARIANTS4:
+        tag = f"x_{name}"
+        for e in reversed(P.jload(os.path.join(X, tag, "train.json"))["epochs"]):
+            k = e["epoch"]
+            if passed4(P.jload(os.path.join(X, tag, f"scr_e{k}", "screen.json"))):
+                q = P.quick_gate(os.path.join(X, tag, f"cand.e{k}.nnue"), os.path.join(X, tag, f"qg_e{k}"))
+                log(f"{tag} e{k}: quick gate {q['verdict']}")
+                if q["pass"]:
+                    cands.append((tag, k))
+    log(f"round 4: {len(cands)} checkpoints passed the screen and the quick gate"
+        + (": " + ", ".join(f"{t} e{k}" for t, k in cands) if cands else "")
+        + (f"; the first {MAX_GATES4} go to the statistical full gate" if len(cands) > MAX_GATES4 else ""))
+    stopped = os.path.join(P.NETS, "STOPPED.json")
+    if not os.path.exists(os.path.join(X, "accepted.json")):
+        for tag, k in cands[:MAX_GATES4]:
+            d = os.path.join(X, tag)
+            nnue, f32, name = os.path.join(d, f"cand.e{k}.nnue"), os.path.join(d, f"cand.e{k}.f32"), f"{tag}_e{k}"
+            log(f"statistical full gate for {name}")
+            res = P.full_gate(1, name, nnue, f32)
+            P.end_gate(res, PARENT)
+            log(f"{name}: statistical full gate {'PASS' if res['pass'] else 'FAIL: ' + '; '.join(res['reasons'])}")
+            if res["pass"]:
+                if os.path.exists(stopped):
+                    os.remove(stopped)
+                P.accept(1, res, nnue, f32)
+                break
+        else:
+            P.jsave(stopped, {"stage": 1, "time": P.time.time(), "why": "round 4 (anchors in between) produced no net that passes"})
+            log("round 4 done: no checkpoint passed; aggro.nnue stays v4.7.0's net")
+            return
+    log("round 4 done: Stage 1 accepted; on to the next stages (pipeline.py run)")
+    os.execv(sys.executable, [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "pipeline.py"), "run"])
+
+
 def summary():
     rows = []
-    for tag in [f"x_{v[0]}" for v in VARIANTS + VARIANTS2 + VARIANTS3] + ["main"]:
+    for tag in [f"x_{v[0]}" for v in VARIANTS + VARIANTS2 + VARIANTS3 + VARIANTS4] + ["main"]:
         tr = P.jload(os.path.join(X, tag, "train.json"))
         if not tr:
             continue
@@ -370,4 +466,4 @@ def status():
 
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
-    {"dense": dense, "run": run, "run2": run2, "run3": run3, "infomatch": infomatch, "status": status, "gate": gate, "regate": regate}[cmd](*sys.argv[2:])
+    {"dense": dense, "run": run, "run2": run2, "run3": run3, "infomatch": infomatch, "status": status, "gate": gate, "regate": regate, "run4": run4}[cmd](*sys.argv[2:])

@@ -4,7 +4,7 @@ Goal: fine-tune `aggro.nnue` on 200M self-play positions in six gated stages (10
 50M, 50M new positions). A stage is accepted only if it fails no test that v4.7.0 passes and
 solves no fewer puzzles than v4.7.0. Only AggroChess's own data is used.
 
-**Status: stopped after Stage 1; `aggro.nnue` is still v4.7.0's net.** Stage 0 found the plan
+**Status: Stage 1, round 4 running; `aggro.nnue` is still v4.7.0's net.** Stage 0 found the plan
 would take about 7 days on this machine, over the 72-hour limit, and stopped to ask; the answer
 was to run all six stages here anyway, in a way that survives interruptions (see "How the run is
 organised"). Stage 1 (10M positions) produced no net that passes the gate as the plan wrote it:
@@ -13,8 +13,9 @@ outcome"). The exploration that followed found that the gate's puzzle checks fai
 itself about three times in four ("Outside the plan"); on 10 December the user chose a
 statistical version of those checks ("The statistical gate"). With it, the two remaining Stage 1
 candidates failed too, one on a puzzle and one on strength ("Stage 1 under the statistical
-gate"), so the run stops with v4.7.0's net, as the plan says. The record of every run is in the
-generated part before it.
+gate"). Asked whether to stop there, the user chose one more targeted try on 11 December:
+anchors between the plain fine-tune and `x_anc30` ("Round 4"), running now. The record of every
+run is in the generated part before it.
 
 ## Machine
 
@@ -280,7 +281,7 @@ Quick-gate positions "solved every time" by v4.7.0 (in every 30 s run of every n
 
 v4.7.0 against itself with the match settings, 300 games (150 pairs; a check of the setup and of the noise, not a gate: the SPRT bar of every candidate is relative to v4.7.0 in its own games, and a 3000-game self-match would cost about 8 hours): 144 / 19 / 137, Elo +8.1 ± 34.8, LLR 0.42. Pairs (LL, LD, WL+DD, WD, WW): [25, 9, 79, 8, 29]. Games with a sacrifice: 299 and 299 of 300 (99.7% and 99.7%). Unusual endings (time, crash, illegal): 0.
 
-**Pipeline status** (2026-12-11 10:28 UTC): 2026-12-11 10:27:08Z explore: regate done: every candidate failed the statistical gate; aggro.nnue stays v4.7.0's net
+**Pipeline status** (2026-12-11 17:47 UTC): 2026-12-11 17:47:17Z stage 1: training 'x_mid10': lr 0.0001, 4 epochs, from nets/s0/aggro.nnue, anchor=1,rep=10@/home/user/chessvision/nets/s0/trees.bin
 
 ## Stage 1: 10,000,000 new positions
 
@@ -311,7 +312,7 @@ v4.7.0 against itself with the match settings, 300 games (150 pairs; a check of 
 | 1 | 0.011006 | 0.010909 | fail: missed P1, F10 (missed P1 d7d8q, F10 d4c4); tests pass |
 | 2 | 0.010795 | 0.010851 | fail: missed P1, P6, P4, X3 (missed P1 d7d8q, P6 d4c4, P4 e8d7, X3 h4b4); tests pass |
 
-**Outside the plan** (asked for after every remedy failed; `tools/retrain/explore.py`): more candidates trained on the same data from v4.7.0's net, each first screened once at 30 s on the five positions the plan's candidates lost (P1, P4, X3, P6, F10); those that solve all five go through the official quick gate, and those that pass it through the full gate, both unchanged. Round 2 (the last six variants, after `x_anc30` e1 failed the full gate on X1 and on famous at 5 s) screens X1 and P2 too, and the famous positions once at 5 s (at least 11 of 12 to go on). Round 3 (`x_x1*`, after `x_both` e4 failed the full gate on X1 alone) adds v4.7.0's tree of X1, ten times denser, to `x_both`'s anchors, and screens X1 a second time (X1b).
+**Outside the plan** (asked for after every remedy failed; `tools/retrain/explore.py`): more candidates trained on the same data from v4.7.0's net, each first screened once at 30 s on the five positions the plan's candidates lost (P1, P4, X3, P6, F10); those that solve all five go through the official quick gate, and those that pass it through the full gate, both unchanged. Round 2 (the last six variants, after `x_anc30` e1 failed the full gate on X1 and on famous at 5 s) screens X1 and P2 too, and the famous positions once at 5 s (at least 11 of 12 to go on). Round 3 (`x_x1*`, after `x_both` e4 failed the full gate on X1 alone) adds v4.7.0's tree of X1, ten times denser, to `x_both`'s anchors, and screens X1 a second time (X1b). Round 4 (`x_mid*`, chosen by the user after the statistical gate failed `x_both` e4 on P3 and `x_anc30` e1 on the match) puts the anchors between none and x30 and screens P3 too; its quick-gate passers go to the statistical full gate, less anchor weight and later epochs first.
 
 | Candidate | How | Val loss | Screen (✗ = missed, with the move played) | Quick gate |
 |---|---|---|---|---|
@@ -745,3 +746,21 @@ repeated 30 times, one epoch) keeps the puzzles and improves the hard ones, but 
 No candidate both kept the puzzles and stayed as strong as v4.7.0, so none is accepted and
 `aggro.nnue` is v4.7.0's net. Stages 2-6 were not started: the plan does not move to a new
 stage's data from a failed one.
+
+
+## Round 4: anchors in between (chosen by the user on 11 December)
+
+Stage 1's candidates fall on either side of a trade-off: no anchors (the plan's main run) is
+stronger but loses P1 and P4; v4.7.0's puzzle trees repeated 30 times (`x_anc30`, 11.5M of every
+epoch's 21.5M samples, 53%) keep the puzzles but cost about 10 Elo. Round 4 tries the middle,
+with the rules fixed here before any result (`explore.py run4`):
+
+- Two runs from v4.7.0's net at the plan's rate (1e-4), 4 epochs, every epoch kept: the trees
+  repeated 10 times (`x_mid10`, 28% of the samples) and 20 times (`x_mid20`, 43%).
+- Every checkpoint is screened once: P1, P4, X3, P6, F10, X1, P2 and now P3 at 30 s, X1 a
+  second time, the famous positions at 5 s (at least 11 of 12). All must pass.
+- Screen passers go through the official quick gate. Those that pass it go to the statistical
+  full gate (unchanged), in this order: less anchor weight first, then the later epoch first
+  (the later epochs have learned more of the data, and strength came with that). At most three
+  full gates; the first pass becomes Stage 1's net and Stage 2 starts as the plan says. If none
+  passes, the run stops with v4.7.0's net.

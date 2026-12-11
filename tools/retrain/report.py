@@ -148,11 +148,13 @@ def explore_section(n):
            "(the last six variants, after `x_anc30` e1 failed the full gate on X1 and on famous at 5 s) screens X1 "
            "and P2 too, and the famous positions once at 5 s (at least 11 of 12 to go on). Round 3 (`x_x1*`, after "
            "`x_both` e4 failed the full gate on X1 alone) adds v4.7.0's tree of X1, ten times denser, to `x_both`'s "
-           "anchors, and screens X1 a second time (X1b).\n",
+           "anchors, and screens X1 a second time (X1b). Round 4 (`x_mid*`, chosen by the user after the statistical gate "
+           "failed `x_both` e4 on P3 and `x_anc30` e1 on the match) puts the anchors between none and x30 and screens P3 "
+           "too; its quick-gate passers go to the statistical full gate, less anchor weight and later epochs first.\n",
            "| Candidate | How | Val loss | Screen (✗ = missed, with the move played) | Quick gate |", "|---|---|---|---|---|"]
     how = {f"x_{v[0]}": f"lr {v[1]:g}, {v[2]} epochs" + ("".join(", " + x.split("@")[0].replace("anchor=1,rep=", "anchors x")
                                                               + (" (dense trees)" if "trees100" in x else " (X1 trees)" if "trees_x1" in x else " (trees)") for x in v[3]))
-           for v in explore.VARIANTS + explore.VARIANTS2 + explore.VARIANTS3}
+           for v in explore.VARIANTS + explore.VARIANTS2 + explore.VARIANTS3 + explore.VARIANTS4}
     how["main"] = "the plan's main run (lr 0.0001)"
     how.update({f"x_{b[0]}": f"{b[3]:g} of `main` epoch {b[2]}, the rest v4.7.0" for b in explore.BLENDS})
     for k in (1, 2):
@@ -163,7 +165,7 @@ def explore_section(n):
     for tag, k, val, s in explore.summary():
         q = jl(os.path.join(sd, tag, f"qg_e{k}", "result.json"))
         out.append(f"| `{tag}`{f' e{k}' if k else ''} | {how.get(tag, '')} | {'' if val is None else f'{val:.6f}'} | "
-                   + ("not run" if s is None else " ".join(f"{p} {'✓' if s[p]['st'] == 'OK' else '✗ ' + s[p]['mv']}" for p in explore.SCREEN2 + ["X1b"] if p in s)
+                   + ("not run" if s is None else " ".join(f"{p} {'✓' if s[p]['st'] == 'OK' else '✗ ' + s[p]['mv']}" for p in explore.SCREEN4 + ["X1b"] if p in s)
                       + (f" · famous at 5 s {s['f5']['mv']}" if "f5" in s else ""))
                    + f" | {q['verdict'] if q else ''} |")
     out.append("\nValidation losses are comparable only between runs on the same files (the anchor runs' validation "
