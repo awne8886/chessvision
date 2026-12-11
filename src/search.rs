@@ -1130,6 +1130,76 @@ struct StackEntry {
 const NO_CONT: usize = usize::MAX;
 const HIST_MAX: i32 = 16384;
 
+// ---------------------------------------------------------------------------
+// Correction history (Stockfish, Berserk): how far the static evaluation was off from what
+// the search found, learned per pawn structure and per arrangement of each side's pieces, and
+// added to later static evaluations of positions with the same structure. Only the pruning
+// and stand-pat estimates see the correction; the hash table keeps the raw evaluation.
+//
+// It never learns from a score that carries the sacrifice bonus (the root and plies 2 and 4
+// add it, and plies 1 and 3 receive it from their children), so the bonus cannot teach the
+// evaluation that sacrifices are "underrated" and the personality stays where it is.
+//
+// Experimental, off by default (bench unchanged): AGGRO_CORR=1 switches it on.
+// ---------------------------------------------------------------------------
+pub static CORR_HIST: AtomicBool = AtomicBool::new(false);
+/// Keep the history tables (and correction history) from one move of a game to the next,
+/// halved, instead of starting every search empty. Off by default: AGGRO_KEEPHIST=1.
+pub static KEEP_HIST: AtomicBool = AtomicBool::new(false);
+const CORR_SIZE: usize = 16384;
+const CORR_GRAIN: i32 = 256;
+const CORR_SCALE: i32 = 256;
+const CORR_MAX: i32 = CORR_GRAIN * 64;
+/// The first ply whose search score can no longer contain a sacrifice bonus.
+const CORR_MIN_PLY: usize = 5;
+
+/// Read the experimental switches from the environment (once, at start-up).
+pub fn init_experiments() {
+    let on = |k: &str| std::env::var(k).map_or(false, |v| v != "0" && !v.is_empty());
+    CORR_HIST.store(on("AGGRO_CORR"), Ordering::Relaxed);
+    KEEP_HIST.store(on("AGGRO_KEEPHIST"), Ordering::Relaxed);
+}
+
+#[inline(always)]
+fn mix64(mut x: u64) -> u64 {
+    x ^= x >> 30;
+    x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x ^= x >> 27;
+    x = x.wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+/// (pawn structure key, White's non-pawn key, Black's non-pawn key)
+#[inline]
+fn corr_keys(board: &Board) -> (usize, usize, usize) {
+    let wp = board.colored_pieces(Color::White, Piece::Pawn).0;
+    let bp = board.colored_pieces(Color::Black, Piece::Pawn).0;
+    let pawn = mix64(wp ^ mix64(bp ^ 0x9e37_79b9_7f4a_7c15));
+    let np = |c: Color| {
+        let mut h = c as u64 + 1;
+        for p in [Piece::Knight, Piece::Bishop, Piece::Rook, Piece::Queen, Piece::King] {
+            h = mix64(h ^ board.colored_pieces(c, p).0.wrapping_add(p as u64));
+        }
+        h
+    };
+    (pawn as usize & (CORR_SIZE - 1), np(Color::White) as usize & (CORR_SIZE - 1), np(Color::Black) as usize & (CORR_SIZE - 1))
+}
+
+/// Tables a search hands on to the next move of the same game (KEEP_HIST).
+struct KeptTables {
+    history: Box<[[[i32; 64]; 64]; 2]>,
+    cont_hist: Vec<i16>,
+    capt_hist: Box<[[[i32; 6]; 64]; 12]>,
+    corr_pawn: Vec<i32>,
+    corr_np: Vec<i32>,
+}
+static KEPT: Mutex<Option<KeptTables>> = Mutex::new(None);
+
+/// A new game: forget what the previous game's searches learned.
+pub fn forget_kept_tables() {
+    *KEPT.lock().unwrap() = None;
+}
+
 pub struct Searcher {
     pub tt: Arc<TranspositionTable>,
     pub stop: Arc<AtomicBool>,
@@ -1179,6 +1249,10 @@ pub struct Searcher {
     nmp_color: Color,
     /// How often this search has cleared the table for a second look (see `aspiration`).
     second_looks: u32,
+    /// correction history (see CORR_HIST): [stm][pawn key] and [stm][key colour][non-pawn key]
+    corr_on: bool,
+    corr_pawn: Vec<i32>,
+    corr_np: Vec<i32>,
 }
 
 #[inline]
@@ -1231,7 +1305,79 @@ impl Searcher {
             mate_base: 0,
             root_sac: false,
             root_best_sb: 0,
+            corr_on: CORR_HIST.load(Ordering::Relaxed),
+            corr_pawn: vec![0; 2 * CORR_SIZE],
+            corr_np: vec![0; 4 * CORR_SIZE],
         }
+    }
+
+    /// Correction (centipawns) to add to the raw static evaluation of `board`.
+    #[inline]
+    fn correction(&self, board: &Board) -> i32 {
+        if !self.corr_on {
+            return 0;
+        }
+        let stm = board.side_to_move() as usize;
+        let (p, w, b) = corr_keys(board);
+        let pc = self.corr_pawn[stm * CORR_SIZE + p];
+        let wc = self.corr_np[(stm * 2) * CORR_SIZE + w];
+        let bc = self.corr_np[(stm * 2 + 1) * CORR_SIZE + b];
+        // each table learns the whole error: average them (pawn structure counts double)
+        (2 * pc + wc + bc) / (4 * CORR_GRAIN)
+    }
+
+    /// The raw static evaluation plus the learned correction, kept clear of mate scores.
+    #[inline]
+    fn corrected(&self, board: &Board, raw: i32) -> i32 {
+        if !self.corr_on || raw == EVAL_NONE {
+            return raw;
+        }
+        (raw + self.correction(board)).clamp(-(MATE_BOUND - 2000), MATE_BOUND - 2000)
+    }
+
+    /// Learn from a finished node: the search found `score` where the raw evaluation said `raw`.
+    fn update_correction(&mut self, board: &Board, raw: i32, score: i32, depth: i32) {
+        let stm = board.side_to_move() as usize;
+        let (p, w, b) = corr_keys(board);
+        let target = ((score - raw) * CORR_GRAIN).clamp(-CORR_MAX, CORR_MAX);
+        let weight = (depth + 1).clamp(1, 16);
+        let upd = |v: &mut i32| {
+            *v = ((*v * (CORR_SCALE - weight) + target * weight) / CORR_SCALE).clamp(-CORR_MAX, CORR_MAX);
+        };
+        upd(&mut self.corr_pawn[stm * CORR_SIZE + p]);
+        upd(&mut self.corr_np[(stm * 2) * CORR_SIZE + w]);
+        upd(&mut self.corr_np[(stm * 2 + 1) * CORR_SIZE + b]);
+    }
+
+    /// Take over the tables the previous search of this game left (KEEP_HIST), aged.
+    fn load_kept(&mut self) {
+        if let Some(k) = KEPT.lock().unwrap().take() {
+            self.history = k.history;
+            self.cont_hist = k.cont_hist;
+            self.capt_hist = k.capt_hist;
+            self.corr_pawn = k.corr_pawn;
+            self.corr_np = k.corr_np;
+            for v in self.history.iter_mut().flatten().flatten() {
+                *v /= 2;
+            }
+            for v in self.cont_hist.iter_mut() {
+                *v /= 2;
+            }
+            for v in self.capt_hist.iter_mut().flatten().flatten() {
+                *v /= 2;
+            }
+        }
+    }
+
+    /// Hand the tables on to the next search of this game (KEEP_HIST).
+    fn save_kept(&self) {
+        *KEPT.lock().unwrap() = Some(KeptTables {
+            history: self.history.clone(),
+            cont_hist: self.cont_hist.clone(),
+            capt_hist: self.capt_hist.clone(),
+            corr_pawn: self.corr_pawn.clone(),
+            corr_np: self.corr_np.clone(),
+        });
     }
 
     /// Make sure the accumulator for `ply` matches `board` (refresh it from scratch if not).
@@ -1593,17 +1739,21 @@ impl Searcher {
             }
         }
 
-        // static evaluation
+        // static evaluation (`raw_eval` goes into the hash table, `static_eval` has the
+        // correction history on top)
         let static_eval;
+        let raw_eval;
         let mut eval_est;
         if in_check {
             static_eval = EVAL_NONE;
+            raw_eval = EVAL_NONE;
             eval_est = -INF;
         } else {
-            static_eval = match tt {
+            raw_eval = match tt {
                 Some(e) if e.eval != EVAL_NONE => e.eval,
                 _ => self.static_eval(board, ply),
             };
+            static_eval = self.corrected(board, raw_eval);
             eval_est = static_eval;
             if let Some(e) = tt {
                 let use_tt = match e.bound {
@@ -1616,7 +1766,7 @@ impl Searcher {
                     eval_est = tt_score;
                 }
             } else if excluded.is_none() {
-                self.tt.store(hash, None, 0, static_eval, -1, Bound::None);
+                self.tt.store(hash, None, 0, raw_eval, -1, Bound::None);
             }
         }
         // Mate threat: a boxed-in king facing mate in one is not pruned on its material lead
@@ -1659,7 +1809,7 @@ impl Searcher {
                 let ms = self.mate.get_or_insert_with(|| Box::new(crate::matesearch::probe_searcher()));
                 if let Some((_, n)) = ms.probe_mate(board, 14, budget as u64) {
                     let score = MATE - ply as i32 - (2 * n as i32 - 1);
-                    self.tt.store(hash, None, score_to_tt(score, ply), static_eval, MAX_PLY as i32, Bound::Exact);
+                    self.tt.store(hash, None, score_to_tt(score, ply), raw_eval, MAX_PLY as i32, Bound::Exact);
                     return score;
                 }
             }
@@ -2204,7 +2354,21 @@ impl Searcher {
             } else {
                 Bound::Upper
             };
-            self.tt.store(hash, best_move, score_to_tt(best_score, ply), static_eval, depth, bound);
+            // correction history: learn how far the static evaluation was off, from quiet
+            // nodes whose score says something about it, and never from a score that can
+            // carry the sacrifice bonus
+            if self.corr_on
+                && !in_check
+                && (ply >= CORR_MIN_PLY || self.sac.bonus <= 0)
+                && best_score.abs() < MATE_BOUND
+                && !self.stop.load(Ordering::Relaxed)
+                && best_move.map_or(true, |m| !is_capture(board, m) && m.promotion.is_none())
+                && !(bound == Bound::Lower && best_score <= static_eval)
+                && !(bound == Bound::Upper && best_score >= static_eval)
+            {
+                self.update_correction(board, raw_eval, best_score, depth);
+            }
+            self.tt.store(hash, best_move, score_to_tt(best_score, ply), raw_eval, depth, bound);
         }
         best_score
     }
@@ -2259,14 +2423,17 @@ impl Searcher {
         }
         let mut best_score;
         let static_eval;
+        let raw_eval;
         if in_check {
             best_score = -MATE + ply as i32;
             static_eval = EVAL_NONE;
+            raw_eval = EVAL_NONE;
         } else {
-            static_eval = match tt {
+            raw_eval = match tt {
                 Some(e) if e.eval != EVAL_NONE => e.eval,
                 _ => self.static_eval(board, ply),
             };
+            static_eval = self.corrected(board, raw_eval);
             best_score = static_eval;
             if let Some(e) = tt {
                 let s = score_from_tt(e.score, ply);
@@ -2404,7 +2571,7 @@ impl Searcher {
         }
 
         let bound = if best_score >= beta { Bound::Lower } else { Bound::Upper };
-        self.tt.store(hash, best_move, score_to_tt(best_score, ply), static_eval, 0, bound);
+        self.tt.store(hash, best_move, score_to_tt(best_score, ply), raw_eval, 0, bound);
         best_score
     }
 
@@ -2848,6 +3015,9 @@ fn search_position_inner(
     }
 
     let mut s = Searcher::new(Arc::clone(&tt), Arc::clone(&stop), Arc::clone(&nodes), true);
+    if KEEP_HIST.load(Ordering::Relaxed) {
+        s.load_kept();
+    }
     s.parent_stop = Some(Arc::clone(&gui_stop));
     s.sac = sac;
     if print_info && (sac.bonus != SACRIFICE_BONUS.load(Ordering::Relaxed) || sac.any) {
@@ -3070,6 +3240,9 @@ fn search_position_inner(
     stop.store(true, Ordering::Relaxed);
     for h in handles {
         let _ = h.join();
+    }
+    if KEEP_HIST.load(Ordering::Relaxed) {
+        s.save_kept();
     }
 
     // ---- rescue look ----

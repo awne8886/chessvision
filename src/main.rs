@@ -20,6 +20,7 @@ fn main() {
 
     // Optional: `aggro_chess bench` prints a fixed-depth node count / speed figure.
     search::init_eval_dump();
+    search::init_experiments();
     if std::env::var("AGGRO_DBGROOT").is_ok() {
         search::DBG_ROOT.store(true, std::sync::atomic::Ordering::Relaxed);
     }

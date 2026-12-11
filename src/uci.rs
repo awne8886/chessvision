@@ -465,6 +465,7 @@ pub fn uci_loop() {
                 search::LAST_SCORE.store(0, Ordering::Relaxed);
                     search::LAST_OBJ.store(0, Ordering::Relaxed);
                 prev_plies = 0;
+                search::forget_kept_tables();
                 board = Board::default();
                 history_hashes = vec![board.hash()];
                 search::clear_global_tt();
@@ -524,6 +525,7 @@ pub fn uci_loop() {
                 if movers.len() < prev_plies || movers.len() < 2 {
                     search::LAST_SCORE.store(0, Ordering::Relaxed);
                     search::LAST_OBJ.store(0, Ordering::Relaxed);
+                    search::forget_kept_tables();
                 }
                 prev_plies = movers.len();
             }
