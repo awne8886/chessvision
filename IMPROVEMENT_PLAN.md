@@ -278,19 +278,22 @@ features at this speed), 500 balanced openings (8 random plies, network score wi
 ±0.6 pawns), each played from both sides. Correction history against the same binary with
 it off (`--envA AGGRO_CORR=1`).
 
-**Match (interim: 480 of 800 games; final numbers to follow in this file)**
+**Match (final, 800 games)**
 
 | | correction history | baseline |
 |---|---|---|
-| Score | 225 W / 34 D / 221 L, 50.4% | |
-| Elo | +3 (95%: −26 to +32) | |
-| Games with a sacrifice | 474 / 480 (99%) | 472 / 480 (98%) |
-| Sacrifices per game | 2.57 | 2.46 |
+| Score | 367 W / 52 D / 381 L, 49.1% | |
+| Elo | −6 (95%: −29 to +17) | |
+| Games with a sacrifice | 789 / 800 (99%) | 787 / 800 (98%) |
+| Sacrifices per game | 2.52 | 2.42 |
 
-So far the Elo effect is too small to see in a few hundred games. That is not
-surprising: Stockfish-style changes are typically worth a few to twenty Elo each, and
-proving that needs thousands of games. What the match does show is the style: the
-sacrifice rate and the sacrifices per game are unchanged.
+No Elo effect could be measured: the result is within noise, and the confidence interval
+(±23) is wider than anything correction history is expected to gain. Stockfish-style
+changes are typically worth a few to twenty Elo each, and proving that needs thousands of
+games at more than one time control. So it stays off by default until a longer test
+(SPRT, §3) shows a gain. What the match does show is the style: the sacrifice rate is
+unchanged (99% vs 98% of games) and the sacrifices per game are, if anything, slightly
+higher.
 
 **Studies and famous sacrifices** (`tests/famous.epd`, `puzzles.epd`, `puzzles_extra.epd`;
 30 s, 1 thread, `tools/epd_run.py`)
