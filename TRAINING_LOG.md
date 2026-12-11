@@ -4,16 +4,17 @@ Goal: fine-tune `aggro.nnue` on 200M self-play positions in six gated stages (10
 50M, 50M new positions). A stage is accepted only if it fails no test that v4.7.0 passes and
 solves no fewer puzzles than v4.7.0. Only AggroChess's own data is used.
 
-**Status: Stage 1 is being judged again with the statistical gate; `aggro.nnue` is still
-v4.7.0's net.** Stage 0 found the plan would take about 7 days on this machine, over the 72-hour
-limit, and stopped to ask; the answer was to run all six stages here anyway, in a way that
-survives interruptions (see "How the run is organised"). Stage 1 (10M positions) produced no net
-that passes the gate as the plan wrote it: the main run and all four remedies regressed on the
-30 s studies, P1 above all ("Stage 1 outcome"). The exploration that followed found that the
-gate's puzzle checks fail v4.7.0 against itself about three times in four ("Outside the plan"),
-and on 10 December the user chose a statistical version of those checks ("The statistical
-gate"), with which the two remaining Stage 1 candidates are gated before the plan goes on. The
-record of every run is in the generated part before it.
+**Status: stopped after Stage 1; `aggro.nnue` is still v4.7.0's net.** Stage 0 found the plan
+would take about 7 days on this machine, over the 72-hour limit, and stopped to ask; the answer
+was to run all six stages here anyway, in a way that survives interruptions (see "How the run is
+organised"). Stage 1 (10M positions) produced no net that passes the gate as the plan wrote it:
+the main run and all four remedies regressed on the 30 s studies, P1 above all ("Stage 1
+outcome"). The exploration that followed found that the gate's puzzle checks fail v4.7.0 against
+itself about three times in four ("Outside the plan"); on 10 December the user chose a
+statistical version of those checks ("The statistical gate"). With it, the two remaining Stage 1
+candidates failed too, one on a puzzle and one on strength ("Stage 1 under the statistical
+gate"), so the run stops with v4.7.0's net, as the plan says. The record of every run is in the
+generated part before it.
 
 ## Machine
 
@@ -279,7 +280,7 @@ Quick-gate positions "solved every time" by v4.7.0 (in every 30 s run of every n
 
 v4.7.0 against itself with the match settings, 300 games (150 pairs; a check of the setup and of the noise, not a gate: the SPRT bar of every candidate is relative to v4.7.0 in its own games, and a 3000-game self-match would cost about 8 hours): 144 / 19 / 137, Elo +8.1 ± 34.8, LLR 0.42. Pairs (LL, LD, WL+DD, WD, WW): [25, 9, 79, 8, 29]. Games with a sacrifice: 299 and 299 of 300 (99.7% and 99.7%). Unusual endings (time, crash, illegal): 0.
 
-**Pipeline status** (2026-12-11 01:03 UTC): 2026-12-11 01:03:18Z stage 1: full gate 'x_anc30_e1' (nets/s1/x_anc30/cand.e1.nnue)
+**Pipeline status** (2026-12-11 10:28 UTC): 2026-12-11 10:27:08Z explore: regate done: every candidate failed the statistical gate; aggro.nnue stays v4.7.0's net
 
 ## Stage 1: 10,000,000 new positions
 
@@ -529,6 +530,37 @@ Famous positions both solved in every run: 20 of 24 (position × limit).
 - Scale: slope 0.9845 over 24391 positions of `data/s1/gen_0.bin` (every 100th).
 - Bench: 173072 nodes, 471585 nps (v4.7.0 binary on the same host: 170599 nodes, 495927 nps).
 
+**Statistical full gate `x_anc30_e1`** (`nets/s1/x_anc30/cand.e1.nnue`): **FAIL** — match: cap of 3000 games reached, Elo -9.7 (< 0: fail)
+
+- Tests (fast): pass.
+- Tests (slow, AGGRO_SLOW_TESTS=1): pass.
+- Puzzles, the statistical gate: 24 runs of every study and 12 of every famous position at each limit, the candidate and v4.7.0 side by side; a position or a total fails when the candidate's count is lower than v4.7.0's at p < 0.02 (one-sided exact tests; against all of v4.7.0's runs on this machine where it has never missed). Totals: studies **237/264** (v4.7.0 205/264, p = 1.000), famous at 30 s **144/144** (144/144, p = 1.000), famous at 5 s **135/144** (137/144, p = 0.350).
+
+| Position | Limit | Candidate | v4.7.0 | p | Candidate's misses |
+|---|---|---|---|---|---|
+| P1 Plaskett, 1.Nf6+ | 30 s | 24/24 | 24/24 (+69/69 earlier) | 1.000 |  |
+| P1b Plaskett, 3.Bc2+ | 30 s | 24/24 | 22/24 | 1.000 |  |
+| P2 Topalov-Shirov, ...Bh3 | 30 s | 24/24 | 24/24 (+65/65 earlier) | 1.000 |  |
+| P3 Asauskas-Malisauskas, Qf6+ | 30 s | 24/24 | 24/24 (+64/64 earlier) | 1.000 |  |
+| P5 Penrose (fortress) | 30 s | draw 24/24 | draw 24/24 (+64/64 earlier) | 1.000 |  |
+| P6 Weird Check, 1.Rd6+ | 30 s | 24/24 | 24/24 (+65/65 earlier) | 1.000 |  |
+| P7 Friedel, 1.Ba4+ | 30 s | 24/24 | 24/24 (+64/64 earlier) | 1.000 |  |
+| P4 Salai, 1.f4 | 30 s | 24/24 | 24/24 (+68/68 earlier) | 1.000 |  |
+| X1 Amann, 1.Qd8 | 30 s | 24/24 | 15/24 | 1.000 |  |
+| X2 1.Nc6 | 30 s | 24/24 | 24/24 | 1.000 |  |
+| X3 1.Rxh1 | 30 s | 21/24 | 0/24 | 1.000 | h4b4 ×3 |
+| X4 Smyslov, 1.f6 | 30 s | 0/24 | 0/24 | 1.000 | c6c7 ×24 |
+| F9  | 5 s | 4/12 | 5/12 | 0.500 | f3f4 ×5, g3h3 ×3 |
+| F10  | 5 s | 11/12 | 12/12 | 0.500 | d4c4 ×1 |
+
+Famous positions both solved in every run: 22 of 24 (position × limit).
+
+- Check of the gate, not part of it: v4.7.0's odd-numbered runs judged against its even-numbered ones by the same rules (half the runs): pass.
+- Match against v4.7.0: 3000 games, 1362 / 192 / 1446, Elo **-9.7** (95%: -21.7 to +2.2), LLR -1.27 (-2.94, 2.94): cap of 3000 games reached, Elo -9.7 (< 0: fail). Pairs (LL, LD, WL+DD, WD, WW): [341, 101, 668, 81, 309]. Unusual endings: 0.
+- Games with a sacrifice: candidate 2992 (99.7%), v4.7.0 2990 (99.7%) of 3000.
+- Scale: slope 0.9880 over 24391 positions of `data/s1/gen_0.bin` (every 100th).
+- Bench: 148722 nodes, 457606 nps (v4.7.0 binary on the same host: 170599 nodes, 472573 nps).
+
 **Decision: stopped.** Every candidate of this stage failed (above); `aggro.nnue` stays the last accepted net.
 
 <!-- auto:end -->
@@ -677,3 +709,39 @@ The four Stage 1 full gates, judged by these rules on their 8 runs: `blend50` an
 again with the full 24 runs, `x_both` e4 first (the most training, 4 epochs, and the better
 earlier gate), then `x_anc30` e1 (`explore.py regate`). The first that passes is Stage 1's net
 and Stage 2 starts as the plan says; if both fail, the run stops with v4.7.0's net.
+
+## Stage 1 under the statistical gate: outcome
+
+Both candidates were gated with the full 24 runs, v4.7.0 side by side, then (for the one that
+passed the puzzles) the plan's match. Details in Stage 1's generated section above.
+
+| | `x_both` e4 | `x_anc30` e1 |
+|---|---|---|
+| Tests, fast and slow | pass | pass |
+| Studies total (v4.7.0 in the same gate) | 220/264 (216) | **237/264 (205)** |
+| Positions below v4.7.0 at p < 0.02 | **P3 16/24** (v4.7.0 24/24, and 40/40 before) | none |
+| Famous at 30 s / 5 s (v4.7.0) | 142/144 (144) / 137/144 (135) | 144/144 (144) / 135/144 (137) |
+| Scale slope | 0.985 | 0.988 |
+| Match against v4.7.0 | not played | **3000 games, 1362 / 192 / 1446, Elo -9.7 (95%: -21.7 to +2.2)**, LLR -1.27: the cap reached below 0 |
+| Sacrifice rate (v4.7.0) | | 99.7% (99.7%) |
+| Verdict | fail (P3) | fail (match) |
+
+- `x_both` e4 solved P3 in all 12 of its runs before a container restart at 00:04 and in 4 of 12
+  after it (it played `g3h3` instead; its two misses of F9 at 30 s were the same move), while
+  v4.7.0 solved P3 every time on both hosts. Its study and famous totals were level or better,
+  and X1 and X3 clearly better (20/24 against 14, 23/24 against 10).
+- `x_anc30` e1 kept every puzzle and gained on the hard ones (X1 24/24 against 15, X3 21/24
+  against 0), but over 3000 games it was about 10 Elo weaker than v4.7.0. The plan passes a
+  match that reaches the cap only with Elo >= 0.
+- In both gates v4.7.0's odd-numbered runs passed against its even-numbered ones, as the gate
+  should let them.
+
+**What Stage 1 shows.** On these 10M self-play positions, the candidates fall on one side or the
+other of a trade-off. Fine-tuning as the plan says gains strength (the main run, e4: +20 Elo,
+95% -7 to +47, in 600 games) but loses studies v4.7.0 never misses, P1 and P4 above all, in
+every run, not by chance. Holding the net to v4.7.0's own puzzle trees (`x_anc30`: the trees
+repeated 30 times, one epoch) keeps the puzzles and improves the hard ones, but costs about
+10 Elo; in between (`x_both`, the trees and a denser copy, four epochs) loses P3 on one host.
+No candidate both kept the puzzles and stayed as strong as v4.7.0, so none is accepted and
+`aggro.nnue` is v4.7.0's net. Stages 2-6 were not started: the plan does not move to a new
+stage's data from a failed one.
