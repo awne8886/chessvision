@@ -1140,6 +1140,9 @@ const HIST_MAX: i32 = 16384;
 // add it, and plies 1 and 3 receive it from their children), so the bonus cannot teach the
 // evaluation that sacrifices are "underrated" and the personality stays where it is.
 //
+// Only in searches that are not long thinks (see `deep`): with it, the deep-think studies
+// that hang on fixed fortress and zugzwang values were lost.
+//
 // Experimental, off by default (bench unchanged): AGGRO_CORR=1 switches it on.
 // ---------------------------------------------------------------------------
 pub static CORR_HIST: AtomicBool = AtomicBool::new(false);
@@ -1305,7 +1308,10 @@ impl Searcher {
             mate_base: 0,
             root_sac: false,
             root_best_sb: 0,
-            corr_on: CORR_HIST.load(Ordering::Relaxed),
+            // not at long thinks: there the fortress, stalemate-box and mating-net rules fix
+            // the values the studies hang on, and a learned correction moved them (with it,
+            // Plaskett's Puzzle and Amann's study were missed 3 times out of 3)
+            corr_on: CORR_HIST.load(Ordering::Relaxed) && !deep(),
             corr_pawn: vec![0; 2 * CORR_SIZE],
             corr_np: vec![0; 4 * CORR_SIZE],
         }
