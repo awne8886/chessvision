@@ -10,6 +10,7 @@ pub mod matesearch;
 pub mod nnue;
 pub mod search;
 pub mod uci;
+pub mod wdl;
 
 fn main() {
     let default_threads = std::thread::available_parallelism()
@@ -20,6 +21,7 @@ fn main() {
 
     // Optional: `aggro_chess bench` prints a fixed-depth node count / speed figure.
     search::init_eval_dump();
+    search::init_experiments();
     if std::env::var("AGGRO_DBGROOT").is_ok() {
         search::DBG_ROOT.store(true, std::sync::atomic::Ordering::Relaxed);
     }
@@ -45,6 +47,22 @@ fn main() {
             if let Some(b) = datagen::unpack(rec) {
                 println!("{} {}", eval::evaluate(&b), nnue::evaluate_fresh(&b));
             }
+        }
+        return;
+    }
+    if args.len() > 1 && args[1] == "sharpcal" {
+        // sharpcal <file of "fen;uci move" lines>: the raw sharpness (search::sharpness_raw,
+        // the same function the root uses with AGGRO_SHARP) after each move, for calibration
+        let text = std::fs::read_to_string(&args[2]).unwrap();
+        for line in text.lines() {
+            let mut it = line.split(';');
+            let (Some(fen), Some(mv)) = (it.next(), it.next()) else { continue };
+            let Ok(b) = fen.trim().parse::<cozy_chess::Board>() else { continue };
+            let Ok(m) = cozy_chess::util::parse_uci_move(&b, mv.trim()) else { continue };
+            let mut child = b.clone();
+            child.play(m);
+            let nn_us = -nnue::evaluate_fresh(&child);
+            println!("{:.4}", search::sharpness_raw(&child, b.side_to_move(), nn_us));
         }
         return;
     }
@@ -539,6 +557,24 @@ mod tests {
         search::LAST_SCORE.store(0, Ordering::Relaxed);
         search::LAST_OBJ.store(0, Ordering::Relaxed);
         assert!(!p.win, "{:?}", p);
+    }
+
+    #[test]
+    fn a_window_beyond_mate_gets_a_score_in_range() {
+        let _g = crate::eval::test_lock();
+        // The sacrifice bonus shifts a move's window: with alpha at "mated in 5" and a bonus of
+        // 60, the child's null window lies above the best mate score there is. The child used
+        // to return that alpha (30054), and it reached the GUI as "score mate --27".
+        let b: Board = "r5k1/5ppp/8/8/6q1/5N2/3r4/4K2R b - - 0 50".parse().unwrap();
+        let tt = search::get_global_tt(16);
+        let stop = Arc::new(AtomicBool::new(false));
+        let nodes = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let mut s = search::Searcher::new(tt, stop, nodes, false);
+        let ply = 3;
+        let v = s.search(&b, 4, 30054, 30055, ply, true);
+        assert!(v <= search::MATE - ply as i32 - 1, "{}", v);
+        let v = s.search(&b, 4, -30055, -30054, ply, true);
+        assert!(v >= -search::MATE, "{}", v);
     }
 
     #[test]

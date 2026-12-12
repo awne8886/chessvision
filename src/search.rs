@@ -53,6 +53,8 @@ pub struct TTData {
     pub eval: i32,
     pub depth: i32,
     pub bound: Bound,
+    /// the position was on a principal variation when stored (ttPv, AGGRO_FLMR only)
+    pub pv: bool,
 }
 
 struct TTEntry {
@@ -86,7 +88,8 @@ fn pack_move(mv: Option<Move>) -> u64 {
 }
 
 fn unpack_move(v: u64) -> Option<Move> {
-    let v = v & 0xFFFF;
+    // bit 15 is the ttPv flag, not part of the move
+    let v = v & 0x7FFF;
     if v == 0 {
         return None;
     }
@@ -148,6 +151,7 @@ impl TranspositionTable {
                 3 => Bound::Exact,
                 _ => Bound::None,
             },
+            pv: data & (1 << 15) != 0,
         }
     }
 
@@ -165,6 +169,12 @@ impl TranspositionTable {
     }
 
     pub fn store(&self, hash: u64, mv: Option<Move>, score: i32, eval: i32, depth: i32, bound: Bound) {
+        self.store_pv(hash, mv, score, eval, depth, bound, false);
+    }
+
+    /// `store` with the ttPv flag (only ever set with AGGRO_FLMR, so the table is unchanged without it)
+    #[allow(clippy::too_many_arguments)]
+    pub fn store_pv(&self, hash: u64, mv: Option<Move>, score: i32, eval: i32, depth: i32, bound: Bound, pv: bool) {
         let b = self.bucket(hash);
         let age = self.age.load(Ordering::Relaxed) as u64;
         let mut target = b;
@@ -184,7 +194,9 @@ impl TranspositionTable {
                     return;
                 }
                 let mv = mv.or(old.mv);
-                self.write(b + i, hash, mv, score, eval, depth, bound, age);
+                // a quiescence or eval-only store keeps the ttPv flag of the entry it updates
+                let pv = pv || (old.pv && depth <= 0);
+                self.write(b + i, hash, mv, score, eval, depth, bound, age, pv);
                 return;
             }
             let old_age = (data >> 58) & 63;
@@ -196,12 +208,13 @@ impl TranspositionTable {
                 target = b + i;
             }
         }
-        self.write(target, hash, mv, score, eval, depth, bound, age);
+        self.write(target, hash, mv, score, eval, depth, bound, age, pv);
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn write(&self, i: usize, hash: u64, mv: Option<Move>, score: i32, eval: i32, depth: i32, bound: Bound, age: u64) {
+    fn write(&self, i: usize, hash: u64, mv: Option<Move>, score: i32, eval: i32, depth: i32, bound: Bound, age: u64, pv: bool) {
         let data = pack_move(mv)
+            | ((pv as u64) << 15)
             | (((score.clamp(-32000, 32000) as i16) as u16 as u64) << 16)
             | (((eval.clamp(-32001, 32000) as i16) as u16 as u64) << 32)
             | (((depth.clamp(-1, 127) as i8) as u8 as u64) << 48)
@@ -1063,6 +1076,54 @@ fn attack_units(board: &Board, us: Color, ezone: u64) -> u32 {
     units
 }
 
+/// Sharpness of a sacrifice's position before it is searched (SHARP), about 0..1:
+/// 1 - P(draw) from the WDL model at `nn_us` (the objective evaluation of `child`, from the
+/// sacrificing side's view) and the material, mixed with the attack terms already at hand:
+/// attack units on the enemy king zone, checks available, open files next to the king.
+pub fn sharpness_raw(child: &Board, us: Color, nn_us: i32) -> f64 {
+    let them = !us;
+    let (_, draw, _) = crate::wdl::wdl(nn_us, crate::wdl::material(child));
+    let decisive = 1.0 - draw;
+    let ezone = eval::king_zone(child, them);
+    let units = attack_units(child, us, ezone).min(4) as f64 / 4.0;
+    let ek = child.king(them);
+    let occ = child.occupied().0;
+    let own = child.colors(us).0;
+    let knight_chk = cozy_chess::get_knight_moves(ek).0;
+    let bishop_chk = cozy_chess::get_bishop_moves(ek, BitBoard(occ)).0;
+    let rook_chk = cozy_chess::get_rook_moves(ek, BitBoard(occ)).0;
+    let mut checks = 0u32;
+    for (p, chk) in [
+        (Piece::Knight, knight_chk),
+        (Piece::Bishop, bishop_chk),
+        (Piece::Rook, rook_chk),
+        (Piece::Queen, bishop_chk | rook_chk),
+    ] {
+        for sq in child.colored_pieces(us, p) {
+            checks += (piece_attacks(p, us, sq, occ) & chk & !own).count_ones();
+        }
+    }
+    let checks = checks.min(4) as f64 / 4.0;
+    let their_pawns = child.colored_pieces(them, Piece::Pawn).0;
+    let kf = ek.file() as i32;
+    let mut open = 0;
+    for f in (kf - 1).max(0)..=(kf + 1).min(7) {
+        if their_pawns & (0x0101_0101_0101_0101u64 << f) == 0 {
+            open += 1;
+        }
+    }
+    let open = open as f64 / 3.0;
+    0.6 * decisive + 0.4 * (0.5 * units + 0.25 * checks + 0.25 * open)
+}
+
+/// The sacrifice bonus factor for a sharpness (SHARP): 1.0 at the median sharpness of the
+/// sacrifices AggroChess really plays (calibrated on its own games), within [0.6, 1.3].
+pub fn sharp_factor(raw: f64) -> f64 {
+    let med = SHARP_MED.load(Ordering::Relaxed) as f64 / 1000.0;
+    let k = SHARP_K.load(Ordering::Relaxed) as f64 / 1000.0;
+    (1.0 + k * (raw - med)).clamp(0.6, 1.3)
+}
+
 /// Squares attacked by a piece of type `p` standing on `s`.
 #[inline]
 fn piece_attacks(p: Piece, color: Color, s: Square, occ: u64) -> u64 {
@@ -1125,10 +1186,172 @@ struct StackEntry {
     /// piece*64+to index of the move made at this ply (for continuation history), or usize::MAX
     cont: usize,
     excluded: Option<Move>,
+    /// double (or triple) singular extensions on the path to this ply (SE2)
+    dext: u8,
 }
 
 const NO_CONT: usize = usize::MAX;
 const HIST_MAX: i32 = 16384;
+
+// ---------------------------------------------------------------------------
+// Correction history (Stockfish, Berserk): how far the static evaluation was off from what
+// the search found, learned per pawn structure and per arrangement of each side's pieces, and
+// added to later static evaluations of positions with the same structure. Only the pruning
+// and stand-pat estimates see the correction; the hash table keeps the raw evaluation.
+//
+// It never learns from a score that carries the sacrifice bonus (the root and plies 2 and 4
+// add it, and plies 1 and 3 receive it from their children), so the bonus cannot teach the
+// evaluation that sacrifices are "underrated" and the personality stays where it is.
+//
+// Only in searches that are not long thinks (see `deep`): with it, the deep-think studies
+// that hang on fixed fortress and zugzwang values were lost.
+//
+// Experimental, off by default (bench unchanged): AGGRO_CORR=1 switches it on.
+// ---------------------------------------------------------------------------
+pub static CORR_HIST: AtomicBool = AtomicBool::new(false);
+/// Keep the history tables (and correction history) from one move of a game to the next,
+/// halved, instead of starting every search empty. Off by default: AGGRO_KEEPHIST=1.
+pub static KEEP_HIST: AtomicBool = AtomicBool::new(false);
+/// KEEP_HIST variants: the divisor applied to the kept tables (AGGRO_KEEPHIST_DIV, 2), and
+/// helper threads starting from a copy too (AGGRO_KEEPHIST_HELPERS=1; otherwise only the
+/// main thread does).
+pub static KEEP_HIST_DIV: AtomicI32 = AtomicI32::new(2);
+pub static KEEP_HIST_HELPERS: AtomicBool = AtomicBool::new(false);
+/// Finer LMR (Stockfish): reductions in 1/1024 ply, a continuous history term
+/// (statScore = 2 main + 2 continuation histories, capture history for captures) and less
+/// reduction at nodes that were once on a principal variation (ttPv bit in the hash table).
+/// Not at long thinks (`deep`). On by default (it passed the gates in v4.7.0); AGGRO_FLMR=0
+/// turns it off. AGGRO_FLMR_K / AGGRO_FLMR_OFF override k and the offset.
+pub static FLMR: AtomicBool = AtomicBool::new(true);
+/// Quiescence search (Stockfish): the TT move first, captures ordered by MVV + capture
+/// history, futility that spares captures giving check, and captures into the enemy king
+/// zone tried even when they lose material (at the first qsearch ply, as the quiet checks).
+/// Off by default: AGGRO_QS2=1. AGGRO_QSBLEND=1 (separate): a stand-pat fail high returns
+/// (stand pat + beta) / 2.
+/// QS2 and QSBLEND are off at long thinks (deep()): in the 30 s studies QS2 lost P1, P4 and X2
+/// (0/4 each), QSBLEND lost P4 and X1 (0/4 against the baseline's 1/4).
+pub static QS2: AtomicBool = AtomicBool::new(false);
+pub static QS_BLEND: AtomicBool = AtomicBool::new(false);
+/// Stronger singular extensions (Stockfish): from depth AGGRO_SE2_DEPTH (6), s_beta =
+/// tt_score - depth * AGGRO_SE2_K / 64 (64), +2 when far below s_beta at non-PV nodes, +3
+/// for a quiet move very far below (at most AGGRO_SE2_DMAX (6) such on a path), -2 when the
+/// TT score already beats beta, -1 at cut nodes. Off by default: AGGRO_SE2=1.
+/// Off at long thinks (deep()): in the 30 s studies it lost P1 (0/4 against the baseline's 3/4),
+/// P4 and X1 (0/4 against 1/4).
+pub static SE2: AtomicBool = AtomicBool::new(false);
+pub static SE2_DEPTH: AtomicI32 = AtomicI32::new(6);
+pub static SE2_K: AtomicI32 = AtomicI32::new(64);
+pub static SE2_DMAX: AtomicI32 = AtomicI32::new(6);
+/// ProbCut (Stockfish): at non-PV nodes from depth 5, a capture with SEE >= pc_beta - static
+/// eval that holds pc_beta = beta + AGGRO_PROBCUT_MARGIN (200) in qsearch and then in a
+/// depth - 4 search cuts the node. Never at the root, at the plies where the sacrifice bonus
+/// applies, in stalemate-box or zugzwang-guard nodes, in check, or when the hash table says
+/// the node fails low. Off by default: AGGRO_PROBCUT=1. Off at long thinks (deep()): in the 30 s
+/// studies it missed the Greek gift (F8, 2/4) and lost P1, X2 and X3 (0/4; total 66/92 against 78).
+pub static PROBCUT: AtomicBool = AtomicBool::new(false);
+pub static PROBCUT_MARGIN: AtomicI32 = AtomicI32::new(200);
+/// Time management: AGGRO_TM_NODES=1 scales the soft limit by (1.6 - the share of the
+/// main thread's nodes spent on the best root move), clamped to [0.5, 1.6]; AGGRO_TM_TREND=1
+/// replaces the +30% on a falling score with a factor from the objective score's trend over
+/// the last three iterations (more time when it falls, less when it rises). With either on,
+/// Tal's look takes its share from the full allotment, not from the time the main search
+/// happened to use. Clock games only: movetime, nodes and depth are left alone.
+pub static TM_NODES: AtomicBool = AtomicBool::new(false);
+pub static TM_TREND: AtomicBool = AtomicBool::new(false);
+/// Tal's look by successive halving instead of equal shares (see `halving_look`).
+/// Off by default: AGGRO_HALVING=1.
+pub static HALVING: AtomicBool = AtomicBool::new(false);
+/// Sacrifice bonus scaled by the sharpness of the position the sacrifice leads to (see
+/// `sharpness_raw`, `sharp_factor`): at the root, sb' = sb x f before the move is searched,
+/// for both the window shift and the bonus. Off by default: AGGRO_SHARP=1. SHARP_MED and
+/// SHARP_K (thousandths) are the calibration (AGGRO_SHARP_MED, AGGRO_SHARP_K).
+/// Off at long thinks (deep()): in the 30 s studies it lost Topalov-Shirov 47...Bh3 (P2, 0/2
+/// against the baseline's 4/4; an ending, so P(draw) is high and f falls to 0.6) and scored
+/// the decoy sacrifices above the right one in P3 (Qf6+ 0.89, Rxh7 and Qxf7 1.08) and P6.
+pub static SHARP: AtomicBool = AtomicBool::new(false);
+pub static SHARP_MED: AtomicI32 = AtomicI32::new(708);
+pub static SHARP_K: AtomicI32 = AtomicI32::new(1471);
+pub static FLMR_K: AtomicI32 = AtomicI32::new(1600);
+pub static FLMR_OFF: AtomicI32 = AtomicI32::new(3000);
+const CORR_SIZE: usize = 16384;
+const CORR_GRAIN: i32 = 256;
+const CORR_SCALE: i32 = 256;
+const CORR_MAX: i32 = CORR_GRAIN * 64;
+/// The first ply whose search score can no longer contain a sacrifice bonus.
+const CORR_MIN_PLY: usize = 5;
+
+/// Read the experimental switches from the environment (once, at start-up).
+pub fn init_experiments() {
+    let on = |k: &str| std::env::var(k).map_or(false, |v| v != "0" && !v.is_empty());
+    // a switch that is on unless set to 0 (features that passed the gates)
+    let on_by_default = |k: &str| std::env::var(k).map_or(true, |v| v != "0" && !v.is_empty());
+    CORR_HIST.store(on("AGGRO_CORR"), Ordering::Relaxed);
+    KEEP_HIST.store(on("AGGRO_KEEPHIST"), Ordering::Relaxed);
+    FLMR.store(on_by_default("AGGRO_FLMR"), Ordering::Relaxed);
+    QS2.store(on("AGGRO_QS2"), Ordering::Relaxed);
+    QS_BLEND.store(on("AGGRO_QSBLEND"), Ordering::Relaxed);
+    let num = |k: &str, a: &AtomicI32| {
+        if let Some(v) = std::env::var(k).ok().and_then(|v| v.parse().ok()) {
+            a.store(v, Ordering::Relaxed);
+        }
+    };
+    num("AGGRO_FLMR_K", &FLMR_K);
+    num("AGGRO_FLMR_OFF", &FLMR_OFF);
+    SE2.store(on("AGGRO_SE2"), Ordering::Relaxed);
+    PROBCUT.store(on("AGGRO_PROBCUT"), Ordering::Relaxed);
+    TM_NODES.store(on("AGGRO_TM_NODES"), Ordering::Relaxed);
+    num("AGGRO_KEEPHIST_DIV", &KEEP_HIST_DIV);
+    KEEP_HIST_HELPERS.store(on("AGGRO_KEEPHIST_HELPERS"), Ordering::Relaxed);
+    TM_TREND.store(on("AGGRO_TM_TREND"), Ordering::Relaxed);
+    HALVING.store(on("AGGRO_HALVING"), Ordering::Relaxed);
+    SHARP.store(on("AGGRO_SHARP"), Ordering::Relaxed);
+    num("AGGRO_SHARP_MED", &SHARP_MED);
+    num("AGGRO_SHARP_K", &SHARP_K);
+    num("AGGRO_PROBCUT_MARGIN", &PROBCUT_MARGIN);
+    num("AGGRO_SE2_DEPTH", &SE2_DEPTH);
+    num("AGGRO_SE2_K", &SE2_K);
+    num("AGGRO_SE2_DMAX", &SE2_DMAX);
+}
+
+#[inline(always)]
+fn mix64(mut x: u64) -> u64 {
+    x ^= x >> 30;
+    x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x ^= x >> 27;
+    x = x.wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+/// (pawn structure key, White's non-pawn key, Black's non-pawn key)
+#[inline]
+fn corr_keys(board: &Board) -> (usize, usize, usize) {
+    let wp = board.colored_pieces(Color::White, Piece::Pawn).0;
+    let bp = board.colored_pieces(Color::Black, Piece::Pawn).0;
+    let pawn = mix64(wp ^ mix64(bp ^ 0x9e37_79b9_7f4a_7c15));
+    let np = |c: Color| {
+        let mut h = c as u64 + 1;
+        for p in [Piece::Knight, Piece::Bishop, Piece::Rook, Piece::Queen, Piece::King] {
+            h = mix64(h ^ board.colored_pieces(c, p).0.wrapping_add(p as u64));
+        }
+        h
+    };
+    (pawn as usize & (CORR_SIZE - 1), np(Color::White) as usize & (CORR_SIZE - 1), np(Color::Black) as usize & (CORR_SIZE - 1))
+}
+
+/// Tables a search hands on to the next move of the same game (KEEP_HIST).
+struct KeptTables {
+    history: Box<[[[i32; 64]; 64]; 2]>,
+    cont_hist: Vec<i16>,
+    capt_hist: Box<[[[i32; 6]; 64]; 12]>,
+    corr_pawn: Vec<i32>,
+    corr_np: Vec<i32>,
+}
+static KEPT: Mutex<Option<KeptTables>> = Mutex::new(None);
+
+/// A new game: forget what the previous game's searches learned.
+pub fn forget_kept_tables() {
+    *KEPT.lock().unwrap() = None;
+}
 
 pub struct Searcher {
     pub tt: Arc<TranspositionTable>,
@@ -1179,6 +1402,15 @@ pub struct Searcher {
     nmp_color: Color,
     /// How often this search has cleared the table for a second look (see `aspiration`).
     second_looks: u32,
+    /// correction history (see CORR_HIST): [stm][pawn key] and [stm][key colour][non-pawn key]
+    corr_on: bool,
+    /// nodes spent under each root move (from*64+to) in this search (TM_NODES)
+    root_nodes: Vec<u64>,
+    /// finer LMR (see FLMR) and its base table in 1/1024 ply
+    flmr: bool,
+    lmr_f: Box<[[i32; 64]; 64]>,
+    corr_pawn: Vec<i32>,
+    corr_np: Vec<i32>,
 }
 
 #[inline]
@@ -1192,6 +1424,12 @@ impl Searcher {
         for d in 1..64 {
             for m in 1..64 {
                 lmr[d][m] = (0.75 + (d as f64).ln() * (m as f64).ln() / 2.25) as i32;
+            }
+        }
+        let mut lmr_f = Box::new([[0i32; 64]; 64]);
+        for d in 1..64 {
+            for m in 1..64 {
+                lmr_f[d][m] = ((0.75 + (d as f64).ln() * (m as f64).ln() / 2.25) * 1024.0) as i32;
             }
         }
         Self {
@@ -1210,7 +1448,7 @@ impl Searcher {
             capt_hist: Box::new([[[0; 6]; 64]; 12]),
             killers: [[None; 2]; MAX_PLY + 2],
             counter: Box::new([[None; 64]; 12]),
-            stack: [StackEntry { eval: EVAL_NONE, mv: None, cont: NO_CONT, excluded: None }; MAX_PLY + 4],
+            stack: [StackEntry { eval: EVAL_NONE, mv: None, cont: NO_CONT, excluded: None, dext: 0 }; MAX_PLY + 4],
             pv: Box::new([[None; MAX_PLY + 1]; MAX_PLY + 1]),
             pv_len: [0; MAX_PLY + 1],
             hashes: Vec::with_capacity(1024),
@@ -1231,7 +1469,99 @@ impl Searcher {
             mate_base: 0,
             root_sac: false,
             root_best_sb: 0,
+            // not at long thinks: there the fortress, stalemate-box and mating-net rules fix
+            // the values the studies hang on, and a learned correction moved them (with it,
+            // Plaskett's Puzzle and Amann's study were missed 3 times out of 3)
+            corr_on: CORR_HIST.load(Ordering::Relaxed) && !deep(),
+            // not at long thinks: Plaskett's Puzzle was lost in 3 runs of 3 with it
+            flmr: FLMR.load(Ordering::Relaxed) && !deep(),
+            root_nodes: vec![0; 4096],
+            lmr_f,
+            corr_pawn: vec![0; 2 * CORR_SIZE],
+            corr_np: vec![0; 4 * CORR_SIZE],
         }
+    }
+
+    /// Correction (centipawns) to add to the raw static evaluation of `board`.
+    #[inline]
+    fn correction(&self, board: &Board) -> i32 {
+        if !self.corr_on {
+            return 0;
+        }
+        let stm = board.side_to_move() as usize;
+        let (p, w, b) = corr_keys(board);
+        let pc = self.corr_pawn[stm * CORR_SIZE + p];
+        let wc = self.corr_np[(stm * 2) * CORR_SIZE + w];
+        let bc = self.corr_np[(stm * 2 + 1) * CORR_SIZE + b];
+        // each table learns the whole error: average them (pawn structure counts double)
+        (2 * pc + wc + bc) / (4 * CORR_GRAIN)
+    }
+
+    /// The raw static evaluation plus the learned correction, kept clear of mate scores.
+    #[inline]
+    fn corrected(&self, board: &Board, raw: i32) -> i32 {
+        if !self.corr_on || raw == EVAL_NONE {
+            return raw;
+        }
+        (raw + self.correction(board)).clamp(-(MATE_BOUND - 2000), MATE_BOUND - 2000)
+    }
+
+    /// Learn from a finished node: the search found `score` where the raw evaluation said `raw`.
+    fn update_correction(&mut self, board: &Board, raw: i32, score: i32, depth: i32) {
+        let stm = board.side_to_move() as usize;
+        let (p, w, b) = corr_keys(board);
+        let target = ((score - raw) * CORR_GRAIN).clamp(-CORR_MAX, CORR_MAX);
+        let weight = (depth + 1).clamp(1, 16);
+        let upd = |v: &mut i32| {
+            *v = ((*v * (CORR_SCALE - weight) + target * weight) / CORR_SCALE).clamp(-CORR_MAX, CORR_MAX);
+        };
+        upd(&mut self.corr_pawn[stm * CORR_SIZE + p]);
+        upd(&mut self.corr_np[(stm * 2) * CORR_SIZE + w]);
+        upd(&mut self.corr_np[(stm * 2 + 1) * CORR_SIZE + b]);
+    }
+
+    /// Take over the tables the previous search of this game left (KEEP_HIST), aged.
+    fn load_kept(&mut self) {
+        // AGGRO_KEEPHIST_HELPERS: the tables stay in place for the helper threads to copy
+        let k = if KEEP_HIST_HELPERS.load(Ordering::Relaxed) {
+            KEPT.lock().unwrap().as_ref().map(|k| KeptTables {
+                history: k.history.clone(),
+                cont_hist: k.cont_hist.clone(),
+                capt_hist: k.capt_hist.clone(),
+                corr_pawn: k.corr_pawn.clone(),
+                corr_np: k.corr_np.clone(),
+            })
+        } else {
+            KEPT.lock().unwrap().take()
+        };
+        if let Some(k) = k {
+            let div = KEEP_HIST_DIV.load(Ordering::Relaxed).max(1);
+            self.history = k.history;
+            self.cont_hist = k.cont_hist;
+            self.capt_hist = k.capt_hist;
+            self.corr_pawn = k.corr_pawn;
+            self.corr_np = k.corr_np;
+            for v in self.history.iter_mut().flatten().flatten() {
+                *v /= div;
+            }
+            for v in self.cont_hist.iter_mut() {
+                *v /= div as i16;
+            }
+            for v in self.capt_hist.iter_mut().flatten().flatten() {
+                *v /= div;
+            }
+        }
+    }
+
+    /// Hand the tables on to the next search of this game (KEEP_HIST).
+    fn save_kept(&self) {
+        *KEPT.lock().unwrap() = Some(KeptTables {
+            history: self.history.clone(),
+            cont_hist: self.cont_hist.clone(),
+            capt_hist: self.capt_hist.clone(),
+            corr_pawn: self.corr_pawn.clone(),
+            corr_np: self.corr_np.clone(),
+        });
     }
 
     /// Make sure the accumulator for `ply` matches `board` (refresh it from scratch if not).
@@ -1248,7 +1578,7 @@ impl Searcher {
     fn push_acc(&mut self, board: &Board, m: Move, child: &Board, ply: usize) {
         if self.nnue && self.acc_key[ply] == board.hash() {
             let (lo, hi) = self.acc.split_at_mut(ply + 1);
-            hi[0].apply_from(&lo[ply], board, m);
+            hi[0].apply_from_child(&lo[ply], board, m, Some(child));
             self.acc_key[ply + 1] = child.hash();
         }
     }
@@ -1317,6 +1647,17 @@ impl Searcher {
             }
             // a static evaluation must never look like a mate score
             v.clamp(-(MATE_BOUND - 2000), MATE_BOUND - 2000)
+        } else {
+            eval::evaluate(board)
+        }
+    }
+
+    /// The objective evaluation of `board` from its side to move's view: the network alone (or
+    /// the classical evaluation without it), no personality.
+    fn objective_eval(&mut self, board: &Board, ply: usize) -> i32 {
+        if self.nnue {
+            self.ensure_acc(board, ply);
+            self.acc[ply].evaluate(board)
         } else {
             eval::evaluate(board)
         }
@@ -1398,6 +1739,19 @@ impl Searcher {
             s += self.cont_hist[Self::cont_index(self.stack[ply - 2].cont, cur)] as i32;
         }
         s
+    }
+
+    /// Stockfish's statScore for LMR (FLMR): 2 x main history + both continuation histories
+    /// for a quiet move, capture history for a capture.
+    fn stat_score(&self, board: &Board, m: Move, ply: usize, quiet: bool) -> i32 {
+        let stm = board.side_to_move();
+        let p = board.piece_on(m.from).unwrap();
+        if quiet {
+            self.history[stm as usize][m.from as usize][m.to as usize] + self.quiet_score(board, m, ply)
+        } else {
+            let victim = captured_piece(board, m);
+            self.capt_hist[pc12(stm, p)][m.to as usize][victim as usize]
+        }
     }
 
     fn score_moves(&self, board: &Board, list: &mut MoveList, tt_move: Option<Move>, ply: usize) {
@@ -1565,7 +1919,11 @@ impl Searcher {
             alpha = alpha.max(-MATE + ply as i32);
             beta = beta.min(MATE - ply as i32 - 1);
             if alpha >= beta {
-                return alpha;
+                // The sacrifice bonus shifts a move's window by up to a few hundred
+                // centipawns, so near a mate alpha can lie beyond the best score possible
+                // here: answer with that best score (a fail low still in range), not with
+                // alpha, which went up the tree as "mate --27".
+                return alpha.min(MATE - ply as i32 - 1);
             }
         }
 
@@ -1574,6 +1932,8 @@ impl Searcher {
         let tt = if excluded.is_none() { self.tt.probe(hash) } else { None };
         let tt_move = tt.and_then(|e| e.mv).filter(|&m| board.is_legal(m));
         let tt_score = tt.map(|e| score_from_tt(e.score, ply)).unwrap_or(-INF);
+        // ttPv: this position is or once was on a principal variation (FLMR only)
+        let tt_pv = self.flmr && (pv_node || tt.map_or(false, |e| e.pv));
 
         if let Some(e) = tt {
             if !pv_node && !noprune(64) && e.depth >= depth && board.halfmove_clock() < 90 {
@@ -1589,17 +1949,21 @@ impl Searcher {
             }
         }
 
-        // static evaluation
+        // static evaluation (`raw_eval` goes into the hash table, `static_eval` has the
+        // correction history on top)
         let static_eval;
+        let raw_eval;
         let mut eval_est;
         if in_check {
             static_eval = EVAL_NONE;
+            raw_eval = EVAL_NONE;
             eval_est = -INF;
         } else {
-            static_eval = match tt {
+            raw_eval = match tt {
                 Some(e) if e.eval != EVAL_NONE => e.eval,
                 _ => self.static_eval(board, ply),
             };
+            static_eval = self.corrected(board, raw_eval);
             eval_est = static_eval;
             if let Some(e) = tt {
                 let use_tt = match e.bound {
@@ -1612,7 +1976,7 @@ impl Searcher {
                     eval_est = tt_score;
                 }
             } else if excluded.is_none() {
-                self.tt.store(hash, None, 0, static_eval, -1, Bound::None);
+                self.tt.store(hash, None, 0, raw_eval, -1, Bound::None);
             }
         }
         // Mate threat: a boxed-in king facing mate in one is not pruned on its material lead
@@ -1655,7 +2019,7 @@ impl Searcher {
                 let ms = self.mate.get_or_insert_with(|| Box::new(crate::matesearch::probe_searcher()));
                 if let Some((_, n)) = ms.probe_mate(board, 14, budget as u64) {
                     let score = MATE - ply as i32 - (2 * n as i32 - 1);
-                    self.tt.store(hash, None, score_to_tt(score, ply), static_eval, MAX_PLY as i32, Bound::Exact);
+                    self.tt.store(hash, None, score_to_tt(score, ply), raw_eval, MAX_PLY as i32, Bound::Exact);
                     return score;
                 }
             }
@@ -1709,6 +2073,7 @@ impl Searcher {
                     self.stack[ply].mv = None;
                     self.stack[ply].cont = NO_CONT;
                     self.hashes.push(hash);
+                    self.stack[ply + 1].dext = self.stack[ply].dext;
                     if self.nnue && self.acc_key[ply] == hash {
                         let (lo, hi) = self.acc.split_at_mut(ply + 1);
                         hi[0].v = lo[ply].v;
@@ -1829,6 +2194,56 @@ impl Searcher {
                 && eval::material_balance(board, stm) <= 0
         };
 
+        // ---- ProbCut ----
+        if PROBCUT.load(Ordering::Relaxed) && !deep()
+            && !root
+            && !pv_node
+            && !in_check
+            && depth >= 5
+            && excluded.is_none()
+            && sac_bonus == 0
+            && !boxed
+            && !disagree
+            && !threatened
+            && static_eval != EVAL_NONE
+            && beta.abs() < MATE_BOUND
+        {
+            let pc_beta = beta + PROBCUT_MARGIN.load(Ordering::Relaxed);
+            let fails_low = tt.map_or(false, |e| e.depth >= depth - 3 && tt_score < pc_beta && e.bound != Bound::None);
+            if !fails_low {
+                let mut cands: Vec<(i32, Move)> = Vec::new();
+                for i in 0..list.len {
+                    let m = list.moves[i];
+                    if (is_capture(board, m) || m.promotion == Some(Piece::Queen)) && see_ge(board, m, pc_beta - static_eval) {
+                        cands.push((list.scores[i], m));
+                    }
+                }
+                cands.sort_by(|a, b| b.0.cmp(&a.0));
+                for &(_, m) in &cands {
+                    let mut child = board.clone();
+                    child.play_unchecked(m);
+                    let piece = board.piece_on(m.from).unwrap();
+                    self.push_acc(board, m, &child, ply);
+                    self.stack[ply].mv = Some(m);
+                    self.stack[ply].cont = pc12(stm, piece) * 64 + m.to as usize;
+                    self.stack[ply + 1].dext = self.stack[ply].dext;
+                    self.hashes.push(hash);
+                    let mut v = -self.qsearch(&child, -pc_beta, -pc_beta + 1, ply + 1, 0);
+                    if v >= pc_beta {
+                        v = -self.search(&child, depth - 4, -pc_beta, -pc_beta + 1, ply + 1, !cut_node);
+                    }
+                    self.hashes.pop();
+                    if self.stop.load(Ordering::Relaxed) {
+                        return 0;
+                    }
+                    if v >= pc_beta && v.abs() < MATE_BOUND {
+                        self.tt.store(hash, Some(m), score_to_tt(v, ply), raw_eval, depth - 3, Bound::Lower);
+                        return v - (pc_beta - beta);
+                    }
+                }
+            }
+        }
+
         let root_filter: Vec<Move> = if !root {
             Vec::new()
         } else if !self.root_only.is_empty() {
@@ -1915,22 +2330,40 @@ impl Searcher {
 
             // ---- extensions ----
             let mut ext = 0;
+            let se2 = SE2.load(Ordering::Relaxed) && !deep();
             if !noprune(32) && !root
-                && depth >= 8
+                && depth >= if se2 { SE2_DEPTH.load(Ordering::Relaxed) } else { 8 }
                 && Some(m) == tt_move
                 && excluded.is_none()
                 && (ply as i32) < 2 * self.root_depth
             {
                 if let Some(e) = tt {
                     if e.depth >= depth - 3 && matches!(e.bound, Bound::Lower | Bound::Exact) && tt_score.abs() < MATE_BOUND {
-                        let s_beta = tt_score - 2 * depth;
+                        let s_beta = if se2 { tt_score - depth * SE2_K.load(Ordering::Relaxed) / 64 } else { tt_score - 2 * depth };
                         self.stack[ply].excluded = Some(m);
                         let s = self.search(board, (depth - 1) / 2, s_beta - 1, s_beta, ply, cut_node);
                         self.stack[ply].excluded = None;
                         if self.stop.load(Ordering::Relaxed) {
                             return 0;
                         }
-                        if s < s_beta {
+                        if se2 {
+                            let room = (self.stack[ply].dext as i32) < SE2_DMAX.load(Ordering::Relaxed);
+                            if s < s_beta {
+                                ext = if room && !pv_node && quiet && s < s_beta - 100 {
+                                    3
+                                } else if room && !pv_node && s < s_beta - 20 {
+                                    2
+                                } else {
+                                    1
+                                };
+                            } else if s_beta >= beta {
+                                return s_beta; // multi-cut
+                            } else if tt_score >= beta {
+                                ext = -2;
+                            } else if cut_node {
+                                ext = -1;
+                            }
+                        } else if s < s_beta {
                             ext = 1;
                         } else if s_beta >= beta {
                             return s_beta;
@@ -1952,6 +2385,9 @@ impl Searcher {
             {
                 ext = 1;
             }
+            // singular and sacrifice extensions together: at most +3 a move
+            let ext = ext.min(3);
+            self.stack[ply + 1].dext = self.stack[ply].dext + (ext >= 2) as u8;
             let new_depth = depth - 1 + ext;
             self.push_acc(board, m, &child, ply);
             self.stack[ply].mv = Some(m);
@@ -2025,12 +2461,28 @@ impl Searcher {
             } else {
                 0
             };
+            // sharpness: a sacrifice into a double-edged position gets more of the bonus, one
+            // into a dry, drawish one less (decided before the move is searched, so the
+            // window shift below stays exact)
+            let sb = if root && sb > 12 && SHARP.load(Ordering::Relaxed) && !deep() {
+                let nn_us = -self.objective_eval(&child, ply + 1);
+                let raw = sharpness_raw(&child, stm, nn_us);
+                let f = sharp_factor(raw);
+                let sb2 = (sb as f64 * f).round() as i32;
+                if self.main && self.root_depth == 10 && std::env::var("AGGRO_LOOKDBG").is_ok() {
+                    out!("info string sharp {} raw {:.3} f {:.2} bonus {} -> {}", cozy_chess::util::display_uci_move(board, m), raw, f, sb, sb2);
+                }
+                sb2.max(13)
+            } else {
+                sb
+            };
             // verify sacrifice candidates at the root one ply deeper before trusting them
             let new_depth = if root && sb > 12 && SAC_VERIFY.load(Ordering::Relaxed) { new_depth + 1 } else { new_depth };
             if root {
                 self.root_sac = sb > 12;
             }
             let (wa, wb) = (alpha - sb, beta - sb); // search window for this move
+            let nodes_before = self.nodes;
             let mut score;
             let full_sac = root && (sb > 12 || (tal && gives_check)) && SAC_FULL_DEPTH.load(Ordering::Relaxed) && deep();
             // at the root, when the best so far is a draw, every alternative gets its full depth:
@@ -2075,6 +2527,28 @@ impl Searcher {
                 let egl = EG_LMR.load(Ordering::Relaxed);
                 if egl > 0 && minor_ending(board) {
                     r -= egl;
+                }
+                if self.flmr {
+                    // The same reduction in 1/1024 ply: the base is not truncated, the history
+                    // term is continuous, and ttPv nodes are reduced less. Every adjustment
+                    // above is kept (in whole plies); only the history term is replaced.
+                    let k = FLMR_K.load(Ordering::Relaxed);
+                    let mut rf = self.lmr_f[depth.min(63) as usize][move_count.min(63)]
+                        - 1024 * self.lmr[depth.min(63) as usize][move_count.min(63)]
+                        + 1024 * r;
+                    if quiet {
+                        rf += 1024 * (hist / 8000); // undo the integer history term
+                        let stat = self.stat_score(board, m, ply, true) - FLMR_OFF.load(Ordering::Relaxed);
+                        rf -= stat * k / 16384;
+                    } else if capture {
+                        let stat = self.stat_score(board, m, ply, false) * k / 16384;
+                        // a capture into the king zone is a sacrifice: history only ever helps it
+                        rf -= if ezone & m.to.bitboard().0 != 0 { stat.max(0) } else { stat };
+                    }
+                    if tt_pv {
+                        rf -= 1024;
+                    }
+                    r = rf.div_euclid(1024);
                 }
                 let d = (new_depth - r).clamp(1, new_depth.max(1));
                 score = -self.search(&child, d, -wa - 1, -wa, ply + 1, true);
@@ -2131,6 +2605,9 @@ impl Searcher {
             } else if sb != 0 && score >= self.sac.floor && score.abs() < MATE_BOUND {
                 score += sb;
                 sb_added = sb;
+            }
+            if root {
+                self.root_nodes[m.from as usize * 64 + m.to as usize] += self.nodes - nodes_before;
             }
             self.hashes.pop();
 
@@ -2200,7 +2677,21 @@ impl Searcher {
             } else {
                 Bound::Upper
             };
-            self.tt.store(hash, best_move, score_to_tt(best_score, ply), static_eval, depth, bound);
+            // correction history: learn how far the static evaluation was off, from quiet
+            // nodes whose score says something about it, and never from a score that can
+            // carry the sacrifice bonus
+            if self.corr_on
+                && !in_check
+                && (ply >= CORR_MIN_PLY || self.sac.bonus <= 0)
+                && best_score.abs() < MATE_BOUND
+                && !self.stop.load(Ordering::Relaxed)
+                && best_move.map_or(true, |m| !is_capture(board, m) && m.promotion.is_none())
+                && !(bound == Bound::Lower && best_score <= static_eval)
+                && !(bound == Bound::Upper && best_score >= static_eval)
+            {
+                self.update_correction(board, raw_eval, best_score, depth);
+            }
+            self.tt.store_pv(hash, best_move, score_to_tt(best_score, ply), raw_eval, depth, bound, tt_pv);
         }
         best_score
     }
@@ -2255,14 +2746,17 @@ impl Searcher {
         }
         let mut best_score;
         let static_eval;
+        let raw_eval;
         if in_check {
             best_score = -MATE + ply as i32;
             static_eval = EVAL_NONE;
+            raw_eval = EVAL_NONE;
         } else {
-            static_eval = match tt {
+            raw_eval = match tt {
                 Some(e) if e.eval != EVAL_NONE => e.eval,
                 _ => self.static_eval(board, ply),
             };
+            static_eval = self.corrected(board, raw_eval);
             best_score = static_eval;
             if let Some(e) = tt {
                 let s = score_from_tt(e.score, ply);
@@ -2277,12 +2771,17 @@ impl Searcher {
                 }
             }
             if best_score >= beta {
+                if QS_BLEND.load(Ordering::Relaxed) && !deep() && best_score.abs() < MATE_BOUND && beta.abs() < MATE_BOUND {
+                    return (best_score + beta) / 2;
+                }
                 return best_score;
             }
             if best_score > alpha {
                 alpha = best_score;
             }
         }
+        let qs2 = QS2.load(Ordering::Relaxed) && !deep();
+        let tt_move = if qs2 { tt.and_then(|e| e.mv) } else { None };
 
         // generate moves
         let mut list = MoveList::new();
@@ -2333,10 +2832,17 @@ impl Searcher {
             false
         });
 
-        // order: captures by MVV-LVA, then checks
+        // order: captures by MVV-LVA, then checks (QS2: the TT move first, then captures by
+        // MVV + capture history)
         for i in 0..list.len {
             let m = list.moves[i];
-            list.scores[i] = if is_capture(board, m) {
+            list.scores[i] = if qs2 && Some(m) == tt_move {
+                1_000_000
+            } else if qs2 && is_capture(board, m) {
+                let v = captured_piece(board, m);
+                let a = board.piece_on(m.from).unwrap();
+                100_000 + SEE_VALUE[v as usize] * 10 + self.capt_hist[pc12(stm, a)][m.to as usize][v as usize] / 16
+            } else if is_capture(board, m) {
                 let v = captured_piece(board, m);
                 let a = board.piece_on(m.from).unwrap();
                 100_000 + SEE_VALUE[v as usize] * 10 - SEE_VALUE[a as usize] / 10
@@ -2360,6 +2866,51 @@ impl Searcher {
                     if p != Piece::Queen {
                         continue;
                     }
+                }
+                if qs2 {
+                    let mut child = board.clone();
+                    child.play_unchecked(m);
+                    let check = !child.checkers().is_empty();
+                    if capture && !check && m.promotion.is_none() {
+                        // futility: a capture that doesn't check and can't reach alpha even
+                        // with the captured piece and a margin
+                        let futility_base = static_eval + 200;
+                        let gain = SEE_VALUE[captured_piece(board, m) as usize];
+                        if futility_base + gain <= alpha {
+                            continue;
+                        }
+                        if futility_base <= alpha && !see_ge(board, m, 1) {
+                            continue;
+                        }
+                    }
+                    // material-losing captures are skipped, except captures into the enemy
+                    // king zone at the first qsearch ply (they may be sacrifices)
+                    if !see_ge(board, m, 0)
+                        && !(capture && qply == 0 && eval::king_zone(board, them) & m.to.bitboard().0 != 0)
+                    {
+                        continue;
+                    }
+                    if !capture && m.promotion.is_none() && !check {
+                        continue;
+                    }
+                    self.push_acc(board, m, &child, ply);
+                    self.stack[ply].mv = Some(m);
+                    self.stack[ply].cont = pc12(stm, board.piece_on(m.from).unwrap()) * 64 + m.to as usize;
+                    let score = -self.qsearch(&child, -beta, -alpha, ply + 1, qply + 1);
+                    if self.stop.load(Ordering::Relaxed) {
+                        return 0;
+                    }
+                    if score > best_score {
+                        best_score = score;
+                        if score > alpha {
+                            best_move = Some(m);
+                            if score >= beta {
+                                break;
+                            }
+                            alpha = score;
+                        }
+                    }
+                    continue;
                 }
                 if capture {
                     // delta pruning
@@ -2400,7 +2951,7 @@ impl Searcher {
         }
 
         let bound = if best_score >= beta { Bound::Lower } else { Bound::Upper };
-        self.tt.store(hash, best_move, score_to_tt(best_score, ply), static_eval, 0, bound);
+        self.tt.store(hash, best_move, score_to_tt(best_score, ply), raw_eval, 0, bound);
         best_score
     }
 
@@ -2477,6 +3028,173 @@ fn sub_search_ex(tt: &Arc<TranspositionTable>, board: &Board, hist: &[u64], sac:
         TAL_MODE.store(false, Ordering::Relaxed);
     }
     last
+}
+
+/// Tal's look, priming: a short search of the sacrifice finds its main line, and our next
+/// position on it with a sacrifice of its own (Qf6+ Bxf6 gxf6+ Kg8, and now Rxh7!) is searched
+/// first, into the look's table.
+fn prime_look(look_tt: &Arc<TranspositionTable>, board: &Board, hist: &[u64], sac: SacParams, cand: Move, each: Duration, look_dbg: bool) {
+    if let Some((_, _, line)) = sub_search(look_tt, board, hist, sac, each / 10, vec![cand], 12) {
+        // the deepest such position on the line (two or four plies on)
+        let mut b = board.clone();
+        let mut h = hist.to_vec();
+        let mut target = None;
+        for (i, &m) in line.iter().enumerate().take(4) {
+            h.push(b.hash());
+            b.play_unchecked(m);
+            if i % 2 == 1 && !tal_candidates_ex(&b, &all_moves(&b), true).is_empty() {
+                target = Some((b.clone(), h.clone()));
+            }
+        }
+        if let Some((b, h)) = target {
+            let r = sub_search(look_tt, &b, &h, sac_params_for(&b), each * LOOK_PRIME_PCT.load(Ordering::Relaxed).clamp(0, 90) as u32 / 100, Vec::new(), MAX_PLY as i32 - 8);
+            if look_dbg {
+                if let Some((sc, d, pv)) = r {
+                    out!("info string look prime {} d{} {}", pv_string(&b, &pv), d, sc);
+                }
+            }
+        }
+    }
+}
+
+/// One sacrifice in Tal's look with successive halving (HALVING): its own table and
+/// searcher, kept from round to round, so iterative deepening resumes where it stopped.
+struct HalvingCand {
+    m: Move,
+    t: Searcher,
+    stop: Arc<AtomicBool>,
+    next_depth: i32,
+    sc: i32,
+    last: Option<(i32, i32, Vec<Move>)>,
+    done: bool,
+}
+
+/// One round's slice of a candidate: search on from the last completed depth for `each`.
+fn halving_slice(c: &mut HalvingCand, board: &Board, hist: &[u64], sac: SacParams, each: Duration, prime: bool, max_depth: i32, own_tal: Option<bool>, look_dbg: bool) {
+    let slice_start = Instant::now();
+    if prime && LOOK_PRIME.load(Ordering::Relaxed) && each >= Duration::from_millis(500) {
+        let tt = Arc::clone(&c.t.tt);
+        prime_look(&tt, board, hist, sac, c.m, each, look_dbg);
+    }
+    let each = each.saturating_sub(slice_start.elapsed());
+    if each < Duration::from_millis(5) {
+        return;
+    }
+    c.stop.store(false, Ordering::Relaxed);
+    c.t.stop = Arc::clone(&c.stop);
+    c.t.parent_stop = parent_stop();
+    c.t.own_tal = own_tal;
+    c.t.start = Instant::now();
+    c.t.hard_limit = Some(each);
+    for depth in c.next_depth..=max_depth {
+        c.t.root_depth = depth;
+        let sc = aspiration(&mut c.t, board, depth, c.sc);
+        if c.stop.load(Ordering::Relaxed) {
+            break;
+        }
+        c.sc = sc;
+        c.last = Some((sc, depth, c.t.root_pv()));
+        c.next_depth = depth + 1;
+        if look_dbg {
+            out!("info string look {} d{} {} pv {}", cozy_chess::util::display_uci_move(board, c.m), depth, sc, pv_string(board, &c.t.root_pv()));
+        }
+        if sc >= MATE_BOUND {
+            c.done = true;
+            break;
+        }
+    }
+    if c.next_depth > max_depth {
+        c.done = true;
+    }
+}
+
+/// Tal's look with successive halving (HALVING): R = ceil(log2 n) + 1 rounds share the
+/// sacrifices' budget; in each round the candidates still in split the round's time equally
+/// (side by side with several threads); after a round the worse half is dropped (never the
+/// leader), and so is a candidate hopelessly below the best move. Time a dropped or finished
+/// candidate leaves goes to the rest. Returns each candidate's last completed result.
+#[allow(clippy::too_many_arguments)]
+fn halving_look(
+    board: &Board,
+    hist: &[u64],
+    sac: SacParams,
+    cands: &[Move],
+    sac_budget: Duration,
+    look_start: Instant,
+    best_score: i32,
+    num_threads: usize,
+    max_depth: i32,
+    mate: &mut Option<Box<crate::matesearch::MateSearch<'static>>>,
+    look_dbg: bool,
+) -> Vec<(Move, Option<(i32, i32, Vec<Move>)>)> {
+    let n = cands.len();
+    let rounds = (usize::BITS - (n - 1).leading_zeros()) as usize + 1;
+    let mb = LOOK_TT_MB.load(Ordering::Relaxed).max(1) as usize;
+    let states: Vec<Arc<Mutex<HalvingCand>>> = cands
+        .iter()
+        .map(|&m| {
+            let stop = Arc::new(AtomicBool::new(false));
+            let mut t = Searcher::new(Arc::new(TranspositionTable::new(mb)), Arc::clone(&stop), Arc::new(AtomicU64::new(0)), true);
+            t.sac = sac;
+            t.hashes = hist.to_vec();
+            t.root_color = board.side_to_move();
+            t.root_only = vec![m];
+            Arc::new(Mutex::new(HalvingCand { m, t, stop, next_depth: 1, sc: 0, last: None, done: false }))
+        })
+        .collect();
+    let mut alive: Vec<usize> = (0..n).collect();
+    let par = num_threads > 1;
+    let look_tal = LOOK_TAL.load(Ordering::Relaxed);
+    for round in 0..rounds {
+        let active: Vec<usize> = alive.iter().copied().filter(|&i| !states[i].lock().unwrap().done).collect();
+        if active.is_empty() || parent_stop().map_or(false, |p| p.load(Ordering::Relaxed)) {
+            break;
+        }
+        let round_time = sac_budget.saturating_sub(look_start.elapsed()) / (rounds - round) as u32;
+        let workers = if par { num_threads.min(active.len()) } else { 1 };
+        let each = round_time / active.len().div_ceil(workers) as u32;
+        if each < Duration::from_millis(10) {
+            break;
+        }
+        let prime = round == 0;
+        if par {
+            let (b, h, st, act) = (board.clone(), hist.to_vec(), states.clone(), active.clone());
+            run_parallel(act.len(), workers, Arc::new(move |k| {
+                let mut c = st[act[k]].lock().unwrap();
+                halving_slice(&mut c, &b, &h, sac, each, prime, max_depth, Some(look_tal), look_dbg);
+            }));
+        } else {
+            for &i in &active {
+                let mut c = states[i].lock().unwrap();
+                // the main search's mate prover goes on with the look
+                c.t.mate = mate.take();
+                c.t.mate_base = c.t.mate.as_ref().map_or(0, |m| m.nodes());
+                halving_slice(&mut c, board, hist, sac, each, prime, max_depth, None, look_dbg);
+                *mate = c.t.mate.take();
+            }
+        }
+        if round + 1 == rounds {
+            break;
+        }
+        // drop: hopeless ones, then the worse half (the leader always stays)
+        let score = |i: usize| states[i].lock().unwrap().last.as_ref().map_or(-INF, |l| l.0);
+        let depth = |i: usize| states[i].lock().unwrap().last.as_ref().map_or(0, |l| l.1);
+        alive.sort_by_key(|&i| -score(i));
+        let leader = alive[0];
+        alive.retain(|&i| i == leader || !(depth(i) >= 12 && score(i) < best_score - 900 && score(i).abs() < MATE_BOUND));
+        let keep = alive.len().div_ceil(2).max(1);
+        alive.truncate(keep);
+        if look_dbg {
+            out!("info string look round {} kept {}", round + 1, alive.iter().map(|&i| format!("{} {}", cozy_chess::util::display_uci_move(board, cands[i]), score(i))).collect::<Vec<_>>().join(", "));
+        }
+    }
+    states
+        .iter()
+        .map(|c| {
+            let c = c.lock().unwrap();
+            (c.m, c.last.clone())
+        })
+        .collect()
 }
 
 /// Runs `job(i)` for every i in 0..n on `threads` threads (this one included), each thread
@@ -2844,10 +3562,20 @@ fn search_position_inner(
     }
 
     let mut s = Searcher::new(Arc::clone(&tt), Arc::clone(&stop), Arc::clone(&nodes), true);
+    if KEEP_HIST.load(Ordering::Relaxed) {
+        s.load_kept();
+    }
     s.parent_stop = Some(Arc::clone(&gui_stop));
     s.sac = sac;
     if print_info && (sac.bonus != SACRIFICE_BONUS.load(Ordering::Relaxed) || sac.any) {
-        out!("info string sacrifice appetite {} (no sacrifice yet this game)", sac.bonus);
+        // (after a sacrifice the appetite drops to AFTER_SAC_BONUS, and this line used to say
+        // "no sacrifice yet" then too)
+        let why = if GAME_SACS[board.side_to_move() as usize].load(Ordering::Relaxed) > 0 {
+            "already sacrificed this game"
+        } else {
+            "no sacrifice yet this game"
+        };
+        out!("info string sacrifice appetite {} ({})", sac.bonus, why);
     }
     s.hashes = hist;
     s.root_color = board.side_to_move();
@@ -2932,6 +3660,9 @@ fn search_position_inner(
         let nodes = Arc::clone(&nodes);
         let Some(handle) = spawn_search_thread(move || {
             let mut s = Searcher::new(tt, stop, nodes, false);
+            if KEEP_HIST.load(Ordering::Relaxed) && KEEP_HIST_HELPERS.load(Ordering::Relaxed) {
+                s.load_kept();
+            }
             s.sac = sac;
             s.hashes = h;
             s.root_color = b.side_to_move();
@@ -2954,6 +3685,10 @@ fn search_position_inner(
     let mut stability = 0;
     let mut prev_score = 0;
     let mut done_depth = 0;
+    let mut obj_scores: Vec<i32> = Vec::new();
+    let tm_nodes = TM_NODES.load(Ordering::Relaxed);
+    let tm_trend = TM_TREND.load(Ordering::Relaxed);
+    let clock_game = limits.soft.is_some() && limits.soft != limits.hard && limits.nodes.is_none() && limits.depth.is_none();
 
     TAL_MODE.store(false, Ordering::Relaxed);
     for depth in 1..=max_depth {
@@ -3028,8 +3763,25 @@ fn search_position_inner(
                 3 => 0.85,
                 _ => 0.7,
             };
-            if depth > 4 && best_score < prev_score - 30 {
+            if tm_trend && clock_game {
+                // the objective score (without the sacrifice bonus) against the last three
+                // iterations: falling means trouble, rising means the move is holding up
+                let obj = best_score - s.root_best_sb;
+                if depth > 4 && !obj_scores.is_empty() && obj.abs() < MATE_BOUND {
+                    let recent = &obj_scores[obj_scores.len().saturating_sub(3)..];
+                    let avg = recent.iter().sum::<i32>() as f64 / recent.len() as f64;
+                    factor *= (1.0 + (avg - obj as f64) / 100.0).clamp(0.8, 1.4);
+                }
+                obj_scores.push(obj);
+            } else if depth > 4 && best_score < prev_score - 30 {
                 factor *= 1.3;
+            }
+            if tm_nodes && clock_game && depth > 6 {
+                if let Some(bm) = best_move {
+                    let bn = s.root_nodes[bm.from as usize * 64 + bm.to as usize] as f64;
+                    let frac = bn / s.nodes.max(1) as f64;
+                    factor *= (1.6 - frac).clamp(0.5, 1.6);
+                }
             }
             if root_moves.len() == 1 {
                 factor = 0.1;
@@ -3059,6 +3811,9 @@ fn search_position_inner(
     stop.store(true, Ordering::Relaxed);
     for h in handles {
         let _ = h.join();
+    }
+    if KEEP_HIST.load(Ordering::Relaxed) {
+        s.save_kept();
     }
 
     // ---- rescue look ----
@@ -3189,6 +3944,13 @@ fn search_position_inner(
         let pct = look_pct as u32;
         // the sacrifices' share: what the main search kept back for them
         let mut sac_budget = if tal_cands.is_empty() { Duration::ZERO } else { used * pct / (100 - pct) };
+        if (tm_nodes || tm_trend) && !tal_cands.is_empty() {
+            // a main search that stopped early must not starve the look: its share comes
+            // from the full allotment (capped by the hard limit below)
+            if let Some(fs) = full_soft {
+                sac_budget = sac_budget.max(fs * pct / 100);
+            }
+        }
         let mut budget = sac_budget;
         if let Some(h) = full_hard {
             sac_budget = sac_budget.min(h.saturating_sub(used));
@@ -3270,6 +4032,27 @@ fn search_position_inner(
             let want = QUIET_TRIES.load(Ordering::Relaxed).max(0) as usize;
             let mut tries_done = want == 0;
             let mut ci = 0;
+            if HALVING.load(Ordering::Relaxed) && n_sac >= 2 {
+                let mut res = halving_look(board, &s.hashes, sac, &cands[..n_sac], sac_budget, look_start, best_score, num_threads, max_depth, &mut s.mate, look_dbg);
+                res.sort_by_key(|(_, r)| -r.as_ref().map_or(-INF, |l| l.0));
+                for (cand, r) in res {
+                    if let Some((sc, d, pv)) = r {
+                        if print_info {
+                            out!("info string Tal's look: {} scores {} at depth {}", cozy_chess::util::display_uci_move(board, cand), sc, d);
+                        }
+                        // the acceptance rule is the one below, for a sacrifice
+                        if sc > best_score + 30 && d >= 10 && sc.abs() < MATE_BOUND || (sc >= MATE_BOUND && sc > best_score) {
+                            best_move = Some(cand);
+                            best_score = sc;
+                            *LAST_PV.lock().unwrap() = pv.clone();
+                            if print_info {
+                                out!("info depth {} score {} pv {}", d, format_score(sc), pv_string(board, &pv));
+                            }
+                        }
+                    }
+                }
+                ci = n_sac;
+            }
             loop {
                 if ci >= cands.len() {
                     if tries_done {
@@ -3373,27 +4156,7 @@ fn search_position_inner(
                 // Rxh7!): a short search finds the main line, and our next position on it with
                 // a sacrifice of its own is searched first, into the look's table.
                 if LOOK_PRIME.load(Ordering::Relaxed) && each >= Duration::from_millis(500) {
-                    if let Some((_, _, line)) = sub_search(&look_tt, board, &s.hashes, sac, each / 10, vec![cand], 12) {
-                        // the deepest such position on the line (two or four plies on)
-                        let mut b = board.clone();
-                        let mut h = s.hashes.clone();
-                        let mut target = None;
-                        for (i, &m) in line.iter().enumerate().take(4) {
-                            h.push(b.hash());
-                            b.play_unchecked(m);
-                            if i % 2 == 1 && !tal_candidates_ex(&b, &all_moves(&b), true).is_empty() {
-                                target = Some((b.clone(), h.clone()));
-                            }
-                        }
-                        if let Some((b, h)) = target {
-                            let r = sub_search(&look_tt, &b, &h, sac_params_for(&b), each * LOOK_PRIME_PCT.load(Ordering::Relaxed).clamp(0, 90) as u32 / 100, Vec::new(), MAX_PLY as i32 - 8);
-                            if look_dbg {
-                                if let Some((sc, d, pv)) = r {
-                                    out!("info string look prime {} d{} {}", pv_string(&b, &pv), d, sc);
-                                }
-                            }
-                        }
-                    }
+                    prime_look(&look_tt, board, &s.hashes, sac, cand, each, look_dbg);
                 }
                 let each = each.saturating_sub(cand_start.elapsed());
                 let mut t = Searcher::new(Arc::clone(&look_tt), Arc::clone(&look_stop), Arc::new(AtomicU64::new(0)), true);
