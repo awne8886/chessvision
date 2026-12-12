@@ -154,11 +154,17 @@ def play_game(engines, names, fen, base, inc, max_plies=300, movetime=0.0):
 
 def worker(args):
     (idx, fen, a_path, b_path, env_a, env_b, base, inc, hash_mb, movetime) = args
-    ea = open_engine(a_path, parse_env(env_a), hash_mb)
-    eb = open_engine(b_path, parse_env(env_b), hash_mb)
+    # alternate, pair by pair, which engine is started first and which takes White first, so
+    # neither engine always gets the same role
+    if idx % 2 == 0:
+        ea = open_engine(a_path, parse_env(env_a), hash_mb)
+        eb = open_engine(b_path, parse_env(env_b), hash_mb)
+    else:
+        eb = open_engine(b_path, parse_env(env_b), hash_mb)
+        ea = open_engine(a_path, parse_env(env_a), hash_mb)
     out = []
     try:
-        for a_white in (True, False):
+        for a_white in ((True, False) if idx % 2 == 0 else (False, True)):
             engines = (ea, eb) if a_white else (eb, ea)
             res, start, moves, reason = play_game(engines, None, fen, base, inc, movetime=movetime)
             sacs = count_sacrifices(start, moves)

@@ -10,6 +10,7 @@ pub mod matesearch;
 pub mod nnue;
 pub mod search;
 pub mod uci;
+pub mod wdl;
 
 fn main() {
     let default_threads = std::thread::available_parallelism()
@@ -46,6 +47,22 @@ fn main() {
             if let Some(b) = datagen::unpack(rec) {
                 println!("{} {}", eval::evaluate(&b), nnue::evaluate_fresh(&b));
             }
+        }
+        return;
+    }
+    if args.len() > 1 && args[1] == "sharpcal" {
+        // sharpcal <file of "fen;uci move" lines>: the raw sharpness (search::sharpness_raw,
+        // the same function the root uses with AGGRO_SHARP) after each move, for calibration
+        let text = std::fs::read_to_string(&args[2]).unwrap();
+        for line in text.lines() {
+            let mut it = line.split(';');
+            let (Some(fen), Some(mv)) = (it.next(), it.next()) else { continue };
+            let Ok(b) = fen.trim().parse::<cozy_chess::Board>() else { continue };
+            let Ok(m) = cozy_chess::util::parse_uci_move(&b, mv.trim()) else { continue };
+            let mut child = b.clone();
+            child.play(m);
+            let nn_us = -nnue::evaluate_fresh(&child);
+            println!("{:.4}", search::sharpness_raw(&child, b.side_to_move(), nn_us));
         }
         return;
     }

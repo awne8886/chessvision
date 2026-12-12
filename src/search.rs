@@ -1076,6 +1076,54 @@ fn attack_units(board: &Board, us: Color, ezone: u64) -> u32 {
     units
 }
 
+/// Sharpness of a sacrifice's position before it is searched (SHARP), about 0..1:
+/// 1 - P(draw) from the WDL model at `nn_us` (the objective evaluation of `child`, from the
+/// sacrificing side's view) and the material, mixed with the attack terms already at hand:
+/// attack units on the enemy king zone, checks available, open files next to the king.
+pub fn sharpness_raw(child: &Board, us: Color, nn_us: i32) -> f64 {
+    let them = !us;
+    let (_, draw, _) = crate::wdl::wdl(nn_us, crate::wdl::material(child));
+    let decisive = 1.0 - draw;
+    let ezone = eval::king_zone(child, them);
+    let units = attack_units(child, us, ezone).min(4) as f64 / 4.0;
+    let ek = child.king(them);
+    let occ = child.occupied().0;
+    let own = child.colors(us).0;
+    let knight_chk = cozy_chess::get_knight_moves(ek).0;
+    let bishop_chk = cozy_chess::get_bishop_moves(ek, BitBoard(occ)).0;
+    let rook_chk = cozy_chess::get_rook_moves(ek, BitBoard(occ)).0;
+    let mut checks = 0u32;
+    for (p, chk) in [
+        (Piece::Knight, knight_chk),
+        (Piece::Bishop, bishop_chk),
+        (Piece::Rook, rook_chk),
+        (Piece::Queen, bishop_chk | rook_chk),
+    ] {
+        for sq in child.colored_pieces(us, p) {
+            checks += (piece_attacks(p, us, sq, occ) & chk & !own).count_ones();
+        }
+    }
+    let checks = checks.min(4) as f64 / 4.0;
+    let their_pawns = child.colored_pieces(them, Piece::Pawn).0;
+    let kf = ek.file() as i32;
+    let mut open = 0;
+    for f in (kf - 1).max(0)..=(kf + 1).min(7) {
+        if their_pawns & (0x0101_0101_0101_0101u64 << f) == 0 {
+            open += 1;
+        }
+    }
+    let open = open as f64 / 3.0;
+    0.6 * decisive + 0.4 * (0.5 * units + 0.25 * checks + 0.25 * open)
+}
+
+/// The sacrifice bonus factor for a sharpness (SHARP): 1.0 at the median sharpness of the
+/// sacrifices AggroChess really plays (calibrated on its own games), within [0.6, 1.3].
+pub fn sharp_factor(raw: f64) -> f64 {
+    let med = SHARP_MED.load(Ordering::Relaxed) as f64 / 1000.0;
+    let k = SHARP_K.load(Ordering::Relaxed) as f64 / 1000.0;
+    (1.0 + k * (raw - med)).clamp(0.6, 1.3)
+}
+
 /// Squares attacked by a piece of type `p` standing on `s`.
 #[inline]
 fn piece_attacks(p: Piece, color: Color, s: Square, occ: u64) -> u64 {
@@ -1207,6 +1255,13 @@ pub static TM_TREND: AtomicBool = AtomicBool::new(false);
 /// Tal's look by successive halving instead of equal shares (see `halving_look`).
 /// Off by default: AGGRO_HALVING=1.
 pub static HALVING: AtomicBool = AtomicBool::new(false);
+/// Sacrifice bonus scaled by the sharpness of the position the sacrifice leads to (see
+/// `sharpness_raw`, `sharp_factor`): at the root, sb' = sb x f before the move is searched,
+/// for both the window shift and the bonus. Off by default: AGGRO_SHARP=1. SHARP_MED and
+/// SHARP_K (thousandths) are the calibration (AGGRO_SHARP_MED, AGGRO_SHARP_K).
+pub static SHARP: AtomicBool = AtomicBool::new(false);
+pub static SHARP_MED: AtomicI32 = AtomicI32::new(707);
+pub static SHARP_K: AtomicI32 = AtomicI32::new(1495);
 pub static FLMR_K: AtomicI32 = AtomicI32::new(1600);
 pub static FLMR_OFF: AtomicI32 = AtomicI32::new(3000);
 const CORR_SIZE: usize = 16384;
@@ -1238,6 +1293,9 @@ pub fn init_experiments() {
     KEEP_HIST_HELPERS.store(on("AGGRO_KEEPHIST_HELPERS"), Ordering::Relaxed);
     TM_TREND.store(on("AGGRO_TM_TREND"), Ordering::Relaxed);
     HALVING.store(on("AGGRO_HALVING"), Ordering::Relaxed);
+    SHARP.store(on("AGGRO_SHARP"), Ordering::Relaxed);
+    num("AGGRO_SHARP_MED", &SHARP_MED);
+    num("AGGRO_SHARP_K", &SHARP_K);
     num("AGGRO_PROBCUT_MARGIN", &PROBCUT_MARGIN);
     num("AGGRO_SE2_DEPTH", &SE2_DEPTH);
     num("AGGRO_SE2_K", &SE2_K);
@@ -1577,6 +1635,17 @@ impl Searcher {
             }
             // a static evaluation must never look like a mate score
             v.clamp(-(MATE_BOUND - 2000), MATE_BOUND - 2000)
+        } else {
+            eval::evaluate(board)
+        }
+    }
+
+    /// The objective evaluation of `board` from its side to move's view: the network alone (or
+    /// the classical evaluation without it), no personality.
+    fn objective_eval(&mut self, board: &Board, ply: usize) -> i32 {
+        if self.nnue {
+            self.ensure_acc(board, ply);
+            self.acc[ply].evaluate(board)
         } else {
             eval::evaluate(board)
         }
@@ -2379,6 +2448,21 @@ impl Searcher {
                 12 // forcing tie-break: among near-equal moves prefer the forcing one
             } else {
                 0
+            };
+            // sharpness: a sacrifice into a double-edged position gets more of the bonus, one
+            // into a dry, drawish one less (decided before the move is searched, so the
+            // window shift below stays exact)
+            let sb = if root && sb > 12 && SHARP.load(Ordering::Relaxed) {
+                let nn_us = -self.objective_eval(&child, ply + 1);
+                let raw = sharpness_raw(&child, stm, nn_us);
+                let f = sharp_factor(raw);
+                let sb2 = (sb as f64 * f).round() as i32;
+                if self.main && self.root_depth == 10 && std::env::var("AGGRO_LOOKDBG").is_ok() {
+                    out!("info string sharp {} raw {:.3} f {:.2} bonus {} -> {}", cozy_chess::util::display_uci_move(board, m), raw, f, sb, sb2);
+                }
+                sb2.max(13)
+            } else {
+                sb
             };
             // verify sacrifice candidates at the root one ply deeper before trusting them
             let new_depth = if root && sb > 12 && SAC_VERIFY.load(Ordering::Relaxed) { new_depth + 1 } else { new_depth };
