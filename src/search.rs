@@ -1220,9 +1220,9 @@ pub static KEEP_HIST_HELPERS: AtomicBool = AtomicBool::new(false);
 /// Finer LMR (Stockfish): reductions in 1/1024 ply, a continuous history term
 /// (statScore = 2 main + 2 continuation histories, capture history for captures) and less
 /// reduction at nodes that were once on a principal variation (ttPv bit in the hash table).
-/// Not at long thinks (`deep`). Off by default: AGGRO_FLMR=1. AGGRO_FLMR_K / AGGRO_FLMR_OFF
-/// override k and the offset.
-pub static FLMR: AtomicBool = AtomicBool::new(false);
+/// Not at long thinks (`deep`). On by default (it passed the gates in v4.7.0); AGGRO_FLMR=0
+/// turns it off. AGGRO_FLMR_K / AGGRO_FLMR_OFF override k and the offset.
+pub static FLMR: AtomicBool = AtomicBool::new(true);
 /// Quiescence search (Stockfish): the TT move first, captures ordered by MVV + capture
 /// history, futility that spares captures giving check, and captures into the enemy king
 /// zone tried even when they lose material (at the first qsearch ply, as the quiet checks).
@@ -1283,9 +1283,11 @@ const CORR_MIN_PLY: usize = 5;
 /// Read the experimental switches from the environment (once, at start-up).
 pub fn init_experiments() {
     let on = |k: &str| std::env::var(k).map_or(false, |v| v != "0" && !v.is_empty());
+    // a switch that is on unless set to 0 (features that passed the gates)
+    let on_by_default = |k: &str| std::env::var(k).map_or(true, |v| v != "0" && !v.is_empty());
     CORR_HIST.store(on("AGGRO_CORR"), Ordering::Relaxed);
     KEEP_HIST.store(on("AGGRO_KEEPHIST"), Ordering::Relaxed);
-    FLMR.store(on("AGGRO_FLMR"), Ordering::Relaxed);
+    FLMR.store(on_by_default("AGGRO_FLMR"), Ordering::Relaxed);
     QS2.store(on("AGGRO_QS2"), Ordering::Relaxed);
     QS_BLEND.store(on("AGGRO_QSBLEND"), Ordering::Relaxed);
     let num = |k: &str, a: &AtomicI32| {
