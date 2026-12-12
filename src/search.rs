@@ -1246,7 +1246,8 @@ pub static SE2_DMAX: AtomicI32 = AtomicI32::new(6);
 /// eval that holds pc_beta = beta + AGGRO_PROBCUT_MARGIN (200) in qsearch and then in a
 /// depth - 4 search cuts the node. Never at the root, at the plies where the sacrifice bonus
 /// applies, in stalemate-box or zugzwang-guard nodes, in check, or when the hash table says
-/// the node fails low. Off by default: AGGRO_PROBCUT=1.
+/// the node fails low. Off by default: AGGRO_PROBCUT=1. Off at long thinks (deep()): in the 30 s
+/// studies it missed the Greek gift (F8, 2/4) and lost P1, X2 and X3 (0/4; total 66/92 against 78).
 pub static PROBCUT: AtomicBool = AtomicBool::new(false);
 pub static PROBCUT_MARGIN: AtomicI32 = AtomicI32::new(200);
 /// Time management: AGGRO_TM_NODES=1 scales the soft limit by (1.6 - the share of the
@@ -2189,7 +2190,7 @@ impl Searcher {
         };
 
         // ---- ProbCut ----
-        if PROBCUT.load(Ordering::Relaxed)
+        if PROBCUT.load(Ordering::Relaxed) && !deep()
             && !root
             && !pv_node
             && !in_check
