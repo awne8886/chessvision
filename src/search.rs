@@ -1260,8 +1260,8 @@ pub static HALVING: AtomicBool = AtomicBool::new(false);
 /// for both the window shift and the bonus. Off by default: AGGRO_SHARP=1. SHARP_MED and
 /// SHARP_K (thousandths) are the calibration (AGGRO_SHARP_MED, AGGRO_SHARP_K).
 pub static SHARP: AtomicBool = AtomicBool::new(false);
-pub static SHARP_MED: AtomicI32 = AtomicI32::new(707);
-pub static SHARP_K: AtomicI32 = AtomicI32::new(1495);
+pub static SHARP_MED: AtomicI32 = AtomicI32::new(708);
+pub static SHARP_K: AtomicI32 = AtomicI32::new(1471);
 pub static FLMR_K: AtomicI32 = AtomicI32::new(1600);
 pub static FLMR_OFF: AtomicI32 = AtomicI32::new(3000);
 const CORR_SIZE: usize = 16384;
