@@ -5,7 +5,7 @@
         --openings openings.epd --concurrency 3 [--envA K=V,K=V] [--envB K=V] [--pgn out.pgn]
 
 Every opening is played twice, each engine taking each colour once (a "pair"), so a
-pentanomial error bar can be given. Both engines run with Threads 1 and no Polyglot book
+pentanomial error bar can be given. Both engines run with Threads 1 (--threads N) and no Polyglot book
 (the built-in gambit book still applies, as in real games).
 
 Sacrifices are counted with exactly the rule the engine uses for itself (uci.rs,
@@ -87,9 +87,12 @@ def parse_env(s):
     return env
 
 
+THREADS = 1  # --threads
+
+
 def open_engine(path, env, hash_mb):
     eng = chess.engine.SimpleEngine.popen_uci(os.path.abspath(path), env=env, cwd="/")
-    eng.configure({"Threads": 1, "Hash": hash_mb, "BookPath": "/nonexistent.bin"})
+    eng.configure({"Threads": THREADS, "Hash": hash_mb, "BookPath": "/nonexistent.bin"})
     return eng
 
 
@@ -255,6 +258,7 @@ def main():
     ap.add_argument("--nameA", default="A")
     ap.add_argument("--nameB", default="B")
     ap.add_argument("--hash", type=int, default=32)
+    ap.add_argument("--threads", type=int, default=1, help="Threads per engine (default 1)")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--pgn", default="")
     ap.add_argument("--log", default="")
@@ -265,6 +269,8 @@ def main():
     ap.add_argument("--stop-fail", type=int, default=0,
                     help="from this many pairs on, stop early once the 95%% upper bound of A's Elo is below 0")
     args = ap.parse_args()
+    global THREADS
+    THREADS = args.threads  # read by the workers (forked)
 
     base_s, inc_s = args.tc.split("+")
     base, inc = float(base_s), float(inc_s)
