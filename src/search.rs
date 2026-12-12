@@ -1236,6 +1236,8 @@ pub static QS_BLEND: AtomicBool = AtomicBool::new(false);
 /// tt_score - depth * AGGRO_SE2_K / 64 (64), +2 when far below s_beta at non-PV nodes, +3
 /// for a quiet move very far below (at most AGGRO_SE2_DMAX (6) such on a path), -2 when the
 /// TT score already beats beta, -1 at cut nodes. Off by default: AGGRO_SE2=1.
+/// Off at long thinks (deep()): in the 30 s studies it lost P1 (0/4 against the baseline's 3/4),
+/// P4 and X1 (0/4 against 1/4).
 pub static SE2: AtomicBool = AtomicBool::new(false);
 pub static SE2_DEPTH: AtomicI32 = AtomicI32::new(6);
 pub static SE2_K: AtomicI32 = AtomicI32::new(64);
@@ -2322,7 +2324,7 @@ impl Searcher {
 
             // ---- extensions ----
             let mut ext = 0;
-            let se2 = SE2.load(Ordering::Relaxed);
+            let se2 = SE2.load(Ordering::Relaxed) && !deep();
             if !noprune(32) && !root
                 && depth >= if se2 { SE2_DEPTH.load(Ordering::Relaxed) } else { 8 }
                 && Some(m) == tt_move
