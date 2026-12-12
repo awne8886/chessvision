@@ -1204,6 +1204,9 @@ pub static PROBCUT_MARGIN: AtomicI32 = AtomicI32::new(200);
 /// happened to use. Clock games only: movetime, nodes and depth are left alone.
 pub static TM_NODES: AtomicBool = AtomicBool::new(false);
 pub static TM_TREND: AtomicBool = AtomicBool::new(false);
+/// Tal's look by successive halving instead of equal shares (see `halving_look`).
+/// Off by default: AGGRO_HALVING=1.
+pub static HALVING: AtomicBool = AtomicBool::new(false);
 pub static FLMR_K: AtomicI32 = AtomicI32::new(1600);
 pub static FLMR_OFF: AtomicI32 = AtomicI32::new(3000);
 const CORR_SIZE: usize = 16384;
@@ -1234,6 +1237,7 @@ pub fn init_experiments() {
     num("AGGRO_KEEPHIST_DIV", &KEEP_HIST_DIV);
     KEEP_HIST_HELPERS.store(on("AGGRO_KEEPHIST_HELPERS"), Ordering::Relaxed);
     TM_TREND.store(on("AGGRO_TM_TREND"), Ordering::Relaxed);
+    HALVING.store(on("AGGRO_HALVING"), Ordering::Relaxed);
     num("AGGRO_PROBCUT_MARGIN", &PROBCUT_MARGIN);
     num("AGGRO_SE2_DEPTH", &SE2_DEPTH);
     num("AGGRO_SE2_K", &SE2_K);
@@ -2930,6 +2934,173 @@ fn sub_search_ex(tt: &Arc<TranspositionTable>, board: &Board, hist: &[u64], sac:
     last
 }
 
+/// Tal's look, priming: a short search of the sacrifice finds its main line, and our next
+/// position on it with a sacrifice of its own (Qf6+ Bxf6 gxf6+ Kg8, and now Rxh7!) is searched
+/// first, into the look's table.
+fn prime_look(look_tt: &Arc<TranspositionTable>, board: &Board, hist: &[u64], sac: SacParams, cand: Move, each: Duration, look_dbg: bool) {
+    if let Some((_, _, line)) = sub_search(look_tt, board, hist, sac, each / 10, vec![cand], 12) {
+        // the deepest such position on the line (two or four plies on)
+        let mut b = board.clone();
+        let mut h = hist.to_vec();
+        let mut target = None;
+        for (i, &m) in line.iter().enumerate().take(4) {
+            h.push(b.hash());
+            b.play_unchecked(m);
+            if i % 2 == 1 && !tal_candidates_ex(&b, &all_moves(&b), true).is_empty() {
+                target = Some((b.clone(), h.clone()));
+            }
+        }
+        if let Some((b, h)) = target {
+            let r = sub_search(look_tt, &b, &h, sac_params_for(&b), each * LOOK_PRIME_PCT.load(Ordering::Relaxed).clamp(0, 90) as u32 / 100, Vec::new(), MAX_PLY as i32 - 8);
+            if look_dbg {
+                if let Some((sc, d, pv)) = r {
+                    out!("info string look prime {} d{} {}", pv_string(&b, &pv), d, sc);
+                }
+            }
+        }
+    }
+}
+
+/// One sacrifice in Tal's look with successive halving (HALVING): its own table and
+/// searcher, kept from round to round, so iterative deepening resumes where it stopped.
+struct HalvingCand {
+    m: Move,
+    t: Searcher,
+    stop: Arc<AtomicBool>,
+    next_depth: i32,
+    sc: i32,
+    last: Option<(i32, i32, Vec<Move>)>,
+    done: bool,
+}
+
+/// One round's slice of a candidate: search on from the last completed depth for `each`.
+fn halving_slice(c: &mut HalvingCand, board: &Board, hist: &[u64], sac: SacParams, each: Duration, prime: bool, max_depth: i32, own_tal: Option<bool>, look_dbg: bool) {
+    let slice_start = Instant::now();
+    if prime && LOOK_PRIME.load(Ordering::Relaxed) && each >= Duration::from_millis(500) {
+        let tt = Arc::clone(&c.t.tt);
+        prime_look(&tt, board, hist, sac, c.m, each, look_dbg);
+    }
+    let each = each.saturating_sub(slice_start.elapsed());
+    if each < Duration::from_millis(5) {
+        return;
+    }
+    c.stop.store(false, Ordering::Relaxed);
+    c.t.stop = Arc::clone(&c.stop);
+    c.t.parent_stop = parent_stop();
+    c.t.own_tal = own_tal;
+    c.t.start = Instant::now();
+    c.t.hard_limit = Some(each);
+    for depth in c.next_depth..=max_depth {
+        c.t.root_depth = depth;
+        let sc = aspiration(&mut c.t, board, depth, c.sc);
+        if c.stop.load(Ordering::Relaxed) {
+            break;
+        }
+        c.sc = sc;
+        c.last = Some((sc, depth, c.t.root_pv()));
+        c.next_depth = depth + 1;
+        if look_dbg {
+            out!("info string look {} d{} {} pv {}", cozy_chess::util::display_uci_move(board, c.m), depth, sc, pv_string(board, &c.t.root_pv()));
+        }
+        if sc >= MATE_BOUND {
+            c.done = true;
+            break;
+        }
+    }
+    if c.next_depth > max_depth {
+        c.done = true;
+    }
+}
+
+/// Tal's look with successive halving (HALVING): R = ceil(log2 n) + 1 rounds share the
+/// sacrifices' budget; in each round the candidates still in split the round's time equally
+/// (side by side with several threads); after a round the worse half is dropped (never the
+/// leader), and so is a candidate hopelessly below the best move. Time a dropped or finished
+/// candidate leaves goes to the rest. Returns each candidate's last completed result.
+#[allow(clippy::too_many_arguments)]
+fn halving_look(
+    board: &Board,
+    hist: &[u64],
+    sac: SacParams,
+    cands: &[Move],
+    sac_budget: Duration,
+    look_start: Instant,
+    best_score: i32,
+    num_threads: usize,
+    max_depth: i32,
+    mate: &mut Option<Box<crate::matesearch::MateSearch<'static>>>,
+    look_dbg: bool,
+) -> Vec<(Move, Option<(i32, i32, Vec<Move>)>)> {
+    let n = cands.len();
+    let rounds = (usize::BITS - (n - 1).leading_zeros()) as usize + 1;
+    let mb = LOOK_TT_MB.load(Ordering::Relaxed).max(1) as usize;
+    let states: Vec<Arc<Mutex<HalvingCand>>> = cands
+        .iter()
+        .map(|&m| {
+            let stop = Arc::new(AtomicBool::new(false));
+            let mut t = Searcher::new(Arc::new(TranspositionTable::new(mb)), Arc::clone(&stop), Arc::new(AtomicU64::new(0)), true);
+            t.sac = sac;
+            t.hashes = hist.to_vec();
+            t.root_color = board.side_to_move();
+            t.root_only = vec![m];
+            Arc::new(Mutex::new(HalvingCand { m, t, stop, next_depth: 1, sc: 0, last: None, done: false }))
+        })
+        .collect();
+    let mut alive: Vec<usize> = (0..n).collect();
+    let par = num_threads > 1;
+    let look_tal = LOOK_TAL.load(Ordering::Relaxed);
+    for round in 0..rounds {
+        let active: Vec<usize> = alive.iter().copied().filter(|&i| !states[i].lock().unwrap().done).collect();
+        if active.is_empty() || parent_stop().map_or(false, |p| p.load(Ordering::Relaxed)) {
+            break;
+        }
+        let round_time = sac_budget.saturating_sub(look_start.elapsed()) / (rounds - round) as u32;
+        let workers = if par { num_threads.min(active.len()) } else { 1 };
+        let each = round_time / active.len().div_ceil(workers) as u32;
+        if each < Duration::from_millis(10) {
+            break;
+        }
+        let prime = round == 0;
+        if par {
+            let (b, h, st, act) = (board.clone(), hist.to_vec(), states.clone(), active.clone());
+            run_parallel(act.len(), workers, Arc::new(move |k| {
+                let mut c = st[act[k]].lock().unwrap();
+                halving_slice(&mut c, &b, &h, sac, each, prime, max_depth, Some(look_tal), look_dbg);
+            }));
+        } else {
+            for &i in &active {
+                let mut c = states[i].lock().unwrap();
+                // the main search's mate prover goes on with the look
+                c.t.mate = mate.take();
+                c.t.mate_base = c.t.mate.as_ref().map_or(0, |m| m.nodes());
+                halving_slice(&mut c, board, hist, sac, each, prime, max_depth, None, look_dbg);
+                *mate = c.t.mate.take();
+            }
+        }
+        if round + 1 == rounds {
+            break;
+        }
+        // drop: hopeless ones, then the worse half (the leader always stays)
+        let score = |i: usize| states[i].lock().unwrap().last.as_ref().map_or(-INF, |l| l.0);
+        let depth = |i: usize| states[i].lock().unwrap().last.as_ref().map_or(0, |l| l.1);
+        alive.sort_by_key(|&i| -score(i));
+        let leader = alive[0];
+        alive.retain(|&i| i == leader || !(depth(i) >= 12 && score(i) < best_score - 900 && score(i).abs() < MATE_BOUND));
+        let keep = alive.len().div_ceil(2).max(1);
+        alive.truncate(keep);
+        if look_dbg {
+            out!("info string look round {} kept {}", round + 1, alive.iter().map(|&i| format!("{} {}", cozy_chess::util::display_uci_move(board, cands[i]), score(i))).collect::<Vec<_>>().join(", "));
+        }
+    }
+    states
+        .iter()
+        .map(|c| {
+            let c = c.lock().unwrap();
+            (c.m, c.last.clone())
+        })
+        .collect()
+}
+
 /// Runs `job(i)` for every i in 0..n on `threads` threads (this one included), each thread
 /// taking the next index when it is free. The results come back in index order. The other
 /// threads see the same GUI stop as this one.
@@ -3765,6 +3936,27 @@ fn search_position_inner(
             let want = QUIET_TRIES.load(Ordering::Relaxed).max(0) as usize;
             let mut tries_done = want == 0;
             let mut ci = 0;
+            if HALVING.load(Ordering::Relaxed) && n_sac >= 2 {
+                let mut res = halving_look(board, &s.hashes, sac, &cands[..n_sac], sac_budget, look_start, best_score, num_threads, max_depth, &mut s.mate, look_dbg);
+                res.sort_by_key(|(_, r)| -r.as_ref().map_or(-INF, |l| l.0));
+                for (cand, r) in res {
+                    if let Some((sc, d, pv)) = r {
+                        if print_info {
+                            out!("info string Tal's look: {} scores {} at depth {}", cozy_chess::util::display_uci_move(board, cand), sc, d);
+                        }
+                        // the acceptance rule is the one below, for a sacrifice
+                        if sc > best_score + 30 && d >= 10 && sc.abs() < MATE_BOUND || (sc >= MATE_BOUND && sc > best_score) {
+                            best_move = Some(cand);
+                            best_score = sc;
+                            *LAST_PV.lock().unwrap() = pv.clone();
+                            if print_info {
+                                out!("info depth {} score {} pv {}", d, format_score(sc), pv_string(board, &pv));
+                            }
+                        }
+                    }
+                }
+                ci = n_sac;
+            }
             loop {
                 if ci >= cands.len() {
                     if tries_done {
@@ -3868,27 +4060,7 @@ fn search_position_inner(
                 // Rxh7!): a short search finds the main line, and our next position on it with
                 // a sacrifice of its own is searched first, into the look's table.
                 if LOOK_PRIME.load(Ordering::Relaxed) && each >= Duration::from_millis(500) {
-                    if let Some((_, _, line)) = sub_search(&look_tt, board, &s.hashes, sac, each / 10, vec![cand], 12) {
-                        // the deepest such position on the line (two or four plies on)
-                        let mut b = board.clone();
-                        let mut h = s.hashes.clone();
-                        let mut target = None;
-                        for (i, &m) in line.iter().enumerate().take(4) {
-                            h.push(b.hash());
-                            b.play_unchecked(m);
-                            if i % 2 == 1 && !tal_candidates_ex(&b, &all_moves(&b), true).is_empty() {
-                                target = Some((b.clone(), h.clone()));
-                            }
-                        }
-                        if let Some((b, h)) = target {
-                            let r = sub_search(&look_tt, &b, &h, sac_params_for(&b), each * LOOK_PRIME_PCT.load(Ordering::Relaxed).clamp(0, 90) as u32 / 100, Vec::new(), MAX_PLY as i32 - 8);
-                            if look_dbg {
-                                if let Some((sc, d, pv)) = r {
-                                    out!("info string look prime {} d{} {}", pv_string(&b, &pv), d, sc);
-                                }
-                            }
-                        }
-                    }
+                    prime_look(&look_tt, board, &s.hashes, sac, cand, each, look_dbg);
                 }
                 let each = each.saturating_sub(cand_start.elapsed());
                 let mut t = Searcher::new(Arc::clone(&look_tt), Arc::clone(&look_stop), Arc::new(AtomicU64::new(0)), true);
