@@ -1220,7 +1220,8 @@ pub static KEEP_HIST_HELPERS: AtomicBool = AtomicBool::new(false);
 /// Finer LMR (Stockfish): reductions in 1/1024 ply, a continuous history term
 /// (statScore = 2 main + 2 continuation histories, capture history for captures) and less
 /// reduction at nodes that were once on a principal variation (ttPv bit in the hash table).
-/// Off by default: AGGRO_FLMR=1. AGGRO_FLMR_K / AGGRO_FLMR_OFF override k and the offset.
+/// Not at long thinks (`deep`). Off by default: AGGRO_FLMR=1. AGGRO_FLMR_K / AGGRO_FLMR_OFF
+/// override k and the offset.
 pub static FLMR: AtomicBool = AtomicBool::new(false);
 /// Quiescence search (Stockfish): the TT move first, captures ordered by MVV + capture
 /// history, futility that spares captures giving check, and captures into the enemy king
@@ -1462,7 +1463,8 @@ impl Searcher {
             // the values the studies hang on, and a learned correction moved them (with it,
             // Plaskett's Puzzle and Amann's study were missed 3 times out of 3)
             corr_on: CORR_HIST.load(Ordering::Relaxed) && !deep(),
-            flmr: FLMR.load(Ordering::Relaxed),
+            // not at long thinks: Plaskett's Puzzle was lost in 3 runs of 3 with it
+            flmr: FLMR.load(Ordering::Relaxed) && !deep(),
             root_nodes: vec![0; 4096],
             lmr_f,
             corr_pawn: vec![0; 2 * CORR_SIZE],

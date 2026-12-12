@@ -260,6 +260,8 @@ def main():
     ap.add_argument("--log", default="")
     ap.add_argument("--movetime", type=float, default=0.0,
                     help="seconds per move instead of a clock (--tc is then ignored)")
+    ap.add_argument("--resume", action="store_true",
+                    help="keep the complete pairs already in --log and play only the rest")
     ap.add_argument("--stop-fail", type=int, default=0,
                     help="from this many pairs on, stop early once the 95%% upper bound of A's Elo is below 0")
     args = ap.parse_args()
@@ -274,6 +276,19 @@ def main():
             for i, f in enumerate(fens)]
 
     games = []
+    if args.resume and args.log and os.path.exists(args.log):
+        import json
+        old = [json.loads(l) for l in open(args.log) if l.strip()]
+        by = {}
+        for g in old:
+            by.setdefault(g["idx"], []).append(g)
+        games = [g for v in by.values() if len(v) == 2 for g in v]
+        done = {g["idx"] for g in games}
+        jobs = [j for j in jobs if j[0] not in done]
+        with open(args.log, "w") as f:  # drop half-finished pairs
+            for g in games:
+                f.write(json.dumps(g) + "\n")
+        print(f"resuming: {len(done)} pairs kept, {len(jobs)} to play", flush=True)
     log = open(args.log, "a") if args.log else None
     t0 = time.time()
     with mp.Pool(args.concurrency) as pool:
@@ -287,8 +302,8 @@ def main():
             if (k + 1) % 10 == 0 or k + 1 == len(jobs):
                 print(f"[{time.time()-t0:.0f}s] {summary(games, args.nameA, args.nameB)}", flush=True)
                 ci = elo_ci(games)
-                if args.stop_fail and k + 1 >= args.stop_fail and ci and ci[2] < 0:
-                    print(f"stopped early after {k+1} pairs: the 95% upper bound ({ci[2]:+.1f}) is below 0", flush=True)
+                if args.stop_fail and len(games) // 2 >= args.stop_fail and ci and ci[2] < 0:
+                    print(f"stopped early after {len(games)//2} pairs: the 95% upper bound ({ci[2]:+.1f}) is below 0", flush=True)
                     pool.terminate()
                     break
 
