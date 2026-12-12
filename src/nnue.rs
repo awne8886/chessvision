@@ -337,8 +337,9 @@ impl Accumulator {
         }
         for persp in 0..2 {
             let pc = if persp == 0 { Color::White } else { Color::Black };
-            let x = n.xform(persp, board.king(pc) as usize);
-            if piece == Piece::King && pc == us && (n.nb > 1 || n.mirror) {
+            let kings = n.nb > 1 || n.mirror;
+            let x = n.xform(persp, if kings { board.king(pc) as usize } else { 0 });
+            if piece == Piece::King && pc == us && kings {
                 // this perspective's own king moved: a new bucket or mirroring means its
                 // features all change, so it is refreshed (from the Finny table)
                 let to = if na == 2 { adds[0].2 } else { mv.to };
