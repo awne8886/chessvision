@@ -6,6 +6,13 @@
 //!
 //! train <out.nnue> <epochs> <lr> <wdl> <file>...   train and write a quantised net
 //! eval  <net.nnue> <fen>                            quantised evaluation of a position
+//!
+//! King buckets: KB=4 trains the engine's AGN2 format, the 768 inputs repeated for 4 buckets
+//! of each perspective's own king (rank 1 files a-b, rank 1 files c-d, rank 2, ranks 3-8,
+//! after mirroring the board left-right when that king is on files e-h). Started from a
+//! one-bucket net (`.nnue`), every bucket gets a copy of its weights, mirrored for the buckets
+//! whose kings are mostly on the e-h side in the training data. KB=1 (default) is the old
+//! AGNN format, unchanged.
 
 use std::io::{Read, Write};
 
@@ -18,6 +25,33 @@ const QB: i32 = 64;
 const CLIP: f32 = 1.98;
 const RECORD: usize = 32;
 
+/// king buckets (1 or 4, env KB) and mirroring (on with buckets)
+fn nb() -> usize {
+    static NB: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *NB.get_or_init(|| std::env::var("KB").ok().and_then(|v| v.parse().ok()).unwrap_or(1))
+}
+fn mirror() -> bool {
+    nb() > 1
+}
+/// king bucket of the 4-bucket layout by the perspective's own (flipped, mirrored) king square
+fn kb4(k: usize) -> usize {
+    let (r, f) = (k / 8, k % 8);
+    match r {
+        0 if f <= 1 || f >= 6 => 0,
+        0 => 1,
+        1 => 2,
+        _ => 3,
+    }
+}
+/// (bucket offset, square xor) of a perspective whose own king is on `ksq`
+fn xform(persp: usize, ksq: usize, nb: usize, mirror: bool) -> (usize, usize) {
+    let flip = if persp == 0 { 0 } else { 56 };
+    let k = ksq ^ flip;
+    let m = if mirror && (k & 7) >= 4 { 7 } else { 0 };
+    let b = if nb == 1 { 0 } else { kb4(k ^ m) };
+    (b * INPUTS, flip ^ m)
+}
+
 #[derive(Clone)]
 struct Net {
     ft_w: Vec<f32>,
@@ -28,7 +62,7 @@ struct Net {
 
 impl Net {
     fn zeros() -> Self {
-        Net { ft_w: vec![0.0; INPUTS * H], ft_b: vec![0.0; H], out_w: vec![0.0; BUCKETS * 2 * H], out_b: vec![0.0; BUCKETS] }
+        Net { ft_w: vec![0.0; nb() * INPUTS * H], ft_b: vec![0.0; H], out_w: vec![0.0; BUCKETS * 2 * H], out_b: vec![0.0; BUCKETS] }
     }
     fn random(seed: u64) -> Self {
         let mut r = Rng(seed | 1);
@@ -82,9 +116,8 @@ struct Sample {
 }
 
 #[inline]
-fn feature(persp: usize, color: usize, piece: usize, sq: usize) -> u16 {
-    let s = if persp == 0 { sq } else { sq ^ 56 };
-    ((if color == persp { 0 } else { 384 }) + piece * 64 + s) as u16
+fn feature(x: (usize, usize), persp: usize, color: usize, piece: usize, sq: usize) -> u16 {
+    (x.0 + (if color == persp { 0 } else { 384 }) + piece * 64 + (sq ^ x.1)) as u16
 }
 
 fn bucket_for(count: usize) -> usize {
@@ -97,6 +130,8 @@ fn decode(rec: &[u8]) -> Sample {
     let result = rec[26] as f32 / 2.0;
     let stm = rec[27] as usize;
     let mut s = Sample { stm: [0; 32], nstm: [0; 32], n: 0, bucket: 0, score: 0.0, wdl: 0.0 };
+    let mut pcs = [(0usize, 0usize, 0usize); 32];
+    let mut kings = [0usize; 2];
     let mut it = occ;
     let mut i = 0;
     while it != 0 && i < 32 {
@@ -105,9 +140,18 @@ fn decode(rec: &[u8]) -> Sample {
         let nib = (rec[8 + i / 2] >> (4 * (i % 2))) & 15;
         let color = (nib >> 3) as usize;
         let piece = (nib & 7) as usize;
-        s.stm[i] = feature(stm, color, piece, sq);
-        s.nstm[i] = feature(1 - stm, color, piece, sq);
+        if piece == 5 {
+            kings[color] = sq;
+        }
+        pcs[i] = (color, piece, sq);
         i += 1;
+    }
+    let (nb, mi) = (nb(), mirror());
+    let xs = xform(stm, kings[stm], nb, mi);
+    let xn = xform(1 - stm, kings[1 - stm], nb, mi);
+    for (k, &(color, piece, sq)) in pcs[..i].iter().enumerate() {
+        s.stm[k] = feature(xs, stm, color, piece, sq);
+        s.nstm[k] = feature(xn, 1 - stm, color, piece, sq);
     }
     s.n = i;
     s.bucket = bucket_for(i);
@@ -269,8 +313,15 @@ fn load(files: &[String], wdl_default: f32) -> (Vec<u8>, Vec<f32>, Vec<u8>) {
 
 fn write_quantised(net: &Net, path: &str) {
     let mut out = Vec::new();
-    out.extend_from_slice(b"AGNN");
-    out.extend_from_slice(&(H as u32).to_le_bytes());
+    if nb() == 1 {
+        out.extend_from_slice(b"AGNN");
+        out.extend_from_slice(&(H as u32).to_le_bytes());
+    } else {
+        out.extend_from_slice(b"AGN2");
+        out.extend_from_slice(&(H as u32).to_le_bytes());
+        out.extend_from_slice(&(nb() as u32).to_le_bytes());
+        out.extend_from_slice(&(mirror() as u32).to_le_bytes());
+    }
     let q = |x: f32, s: i32| -> i16 { (x * s as f32).round().clamp(-32767.0, 32767.0) as i16 };
     for &w in &net.ft_w {
         out.extend_from_slice(&q(w, QA).to_le_bytes());
@@ -316,11 +367,21 @@ fn load_float(path: &str) -> Net {
 fn load_quantised(path: &str) -> Net {
     let mut v = Vec::new();
     std::fs::File::open(path).unwrap().read_to_end(&mut v).unwrap();
-    assert_eq!(&v[0..4], b"AGNN", "bad network file");
-    let h = u32::from_le_bytes(v[4..8].try_into().unwrap()) as usize;
+    let rd32 = |o: usize| u32::from_le_bytes(v[o..o + 4].try_into().unwrap()) as usize;
+    let (file_nb, mut off) = match &v[0..4] {
+        b"AGNN" => (1, 8),
+        b"AGN2" => (rd32(8), 16),
+        _ => panic!("bad network file"),
+    };
+    let h = rd32(4);
     assert_eq!(h, H, "network has a different hidden size");
+    assert!(file_nb == nb() || file_nb == 1, "the net has {} king buckets, KB is {}", file_nb, nb());
     let mut n = Net::zeros();
-    let mut off = 8;
+    if file_nb != nb() {
+        // a one-bucket net to start the king buckets from: read it, then copy it into every
+        // bucket (see `expand`)
+        n.ft_w.truncate(INPUTS * H);
+    }
     let mut rd = |dst: &mut Vec<f32>, scale: f32| {
         for x in dst.iter_mut() {
             *x = i16::from_le_bytes([v[off], v[off + 1]]) as f32 / scale;
@@ -333,6 +394,48 @@ fn load_quantised(path: &str) -> Net {
     for x in n.out_b.iter_mut() {
         *x = i32::from_le_bytes(v[off..off + 4].try_into().unwrap()) as f32 / (QA * QB) as f32;
         off += 4;
+    }
+    n
+}
+
+/// A one-bucket net's feature weights copied into every king bucket. A bucket whose kings
+/// stand mostly on the e-h side (mirrored) in `data` gets the weights mirrored, so it starts
+/// out evaluating its typical positions exactly as the one-bucket net did.
+fn expand(one: &Net, data: &[u8]) -> Net {
+    let nb = nb();
+    let mut mirrored = vec![0u64; nb];
+    let mut total = vec![0u64; nb];
+    for rec in data.chunks_exact(RECORD).step_by(7) {
+        let occ = u64::from_le_bytes(rec[0..8].try_into().unwrap());
+        let mut it = occ;
+        let mut i = 0;
+        while it != 0 {
+            let sq = it.trailing_zeros() as usize;
+            it &= it - 1;
+            let nib = (rec[8 + i / 2] >> (4 * (i % 2))) & 15;
+            if nib & 7 == 5 {
+                let persp = (nib >> 3) as usize;
+                let (b, x) = xform(persp, sq, nb, true);
+                total[b / INPUTS] += 1;
+                mirrored[b / INPUTS] += (x & 7 != 0) as u64;
+            }
+            i += 1;
+        }
+    }
+    let mut n = Net::zeros();
+    n.ft_b.copy_from_slice(&one.ft_b);
+    n.out_w.copy_from_slice(&one.out_w);
+    n.out_b.copy_from_slice(&one.out_b);
+    for b in 0..nb {
+        let m = if 2 * mirrored[b] > total[b] { 7 } else { 0 };
+        eprintln!("king bucket {}: {} kings, {:.0}% mirrored: weights copied{}", b, total[b], 100.0 * mirrored[b] as f64 / total[b].max(1) as f64, if m == 7 { " mirrored" } else { "" });
+        for half in 0..12 {
+            for sq in 0..64 {
+                let src = (half * 64 + (sq ^ m)) * H;
+                let dst = (b * INPUTS + half * 64 + sq) * H;
+                n.ft_w[dst..dst + H].copy_from_slice(&one.ft_w[src..src + H]);
+            }
+        }
     }
     n
 }
@@ -374,6 +477,9 @@ fn train(args: &[String]) {
         Some(p) => load_float(p),
         None => Net::random(42),
     };
+    if net.ft_w.len() != nb() * INPUTS * H {
+        net = expand(&net, &data);
+    }
     let net0 = net.clone();
     // the training target of a position: its stored score and result, or (anchor files) the
     // starting net's own evaluation
@@ -505,21 +611,27 @@ fn eval_quantised(path: &str, fen: &str) -> i32 {
     let mut v = Vec::new();
     std::fs::File::open(path).unwrap().read_to_end(&mut v).unwrap();
     let h = u32::from_le_bytes(v[4..8].try_into().unwrap()) as usize;
-    let mut off = 8;
+    let (fnb, fmirror, mut off) = if &v[0..4] == b"AGN2" {
+        (u32::from_le_bytes(v[8..12].try_into().unwrap()) as usize, u32::from_le_bytes(v[12..16].try_into().unwrap()) != 0, 16)
+    } else {
+        (1, false, 8)
+    };
     let mut rd = |n: usize| -> Vec<i16> {
         let r = (0..n).map(|i| i16::from_le_bytes([v[off + 2 * i], v[off + 2 * i + 1]])).collect();
         off += 2 * n;
         r
     };
-    let ft_w = rd(INPUTS * h);
+    let ft_w = rd(fnb * INPUTS * h);
     let ft_b = rd(h);
     let out_w = rd(BUCKETS * 2 * h);
     let out_b: Vec<i32> = (0..BUCKETS).map(|i| i32::from_le_bytes(v[off + 4 * i..off + 4 * i + 4].try_into().unwrap())).collect();
     let (pcs, stm) = parse_fen(fen).unwrap();
     let mut acc = [ft_b.clone(), ft_b.clone()];
+    let king = |c: usize| pcs.iter().find(|&&(cc, p, _)| cc == c && p == 5).map_or(0, |&(_, _, s)| s);
+    let xs = [xform(0, king(0), fnb, fmirror), xform(1, king(1), fnb, fmirror)];
     for &(c, p, s) in &pcs {
         for persp in 0..2 {
-            let f = feature(persp, c, p, s) as usize;
+            let f = feature(xs[persp], persp, c, p, s) as usize;
             for i in 0..h {
                 acc[persp][i] += ft_w[f * h + i];
             }

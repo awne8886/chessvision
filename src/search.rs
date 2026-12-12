@@ -1566,7 +1566,7 @@ impl Searcher {
     fn push_acc(&mut self, board: &Board, m: Move, child: &Board, ply: usize) {
         if self.nnue && self.acc_key[ply] == board.hash() {
             let (lo, hi) = self.acc.split_at_mut(ply + 1);
-            hi[0].apply_from(&lo[ply], board, m);
+            hi[0].apply_from_child(&lo[ply], board, m, Some(child));
             self.acc_key[ply + 1] = child.hash();
         }
     }
