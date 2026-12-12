@@ -1265,6 +1265,9 @@ pub static HALVING: AtomicBool = AtomicBool::new(false);
 /// `sharpness_raw`, `sharp_factor`): at the root, sb' = sb x f before the move is searched,
 /// for both the window shift and the bonus. Off by default: AGGRO_SHARP=1. SHARP_MED and
 /// SHARP_K (thousandths) are the calibration (AGGRO_SHARP_MED, AGGRO_SHARP_K).
+/// Off at long thinks (deep()): in the 30 s studies it lost Topalov-Shirov 47...Bh3 (P2, 0/2
+/// against the baseline's 4/4; an ending, so P(draw) is high and f falls to 0.6) and scored
+/// the decoy sacrifices above the right one in P3 (Qf6+ 0.89, Rxh7 and Qxf7 1.08) and P6.
 pub static SHARP: AtomicBool = AtomicBool::new(false);
 pub static SHARP_MED: AtomicI32 = AtomicI32::new(708);
 pub static SHARP_K: AtomicI32 = AtomicI32::new(1471);
@@ -2459,7 +2462,7 @@ impl Searcher {
             // sharpness: a sacrifice into a double-edged position gets more of the bonus, one
             // into a dry, drawish one less (decided before the move is searched, so the
             // window shift below stays exact)
-            let sb = if root && sb > 12 && SHARP.load(Ordering::Relaxed) {
+            let sb = if root && sb > 12 && SHARP.load(Ordering::Relaxed) && !deep() {
                 let nn_us = -self.objective_eval(&child, ply + 1);
                 let raw = sharpness_raw(&child, stm, nn_us);
                 let f = sharp_factor(raw);
