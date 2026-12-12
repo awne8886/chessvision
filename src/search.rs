@@ -1228,6 +1228,7 @@ pub static FLMR: AtomicBool = AtomicBool::new(false);
 /// zone tried even when they lose material (at the first qsearch ply, as the quiet checks).
 /// Off by default: AGGRO_QS2=1. AGGRO_QSBLEND=1 (separate): a stand-pat fail high returns
 /// (stand pat + beta) / 2.
+/// QS2 is off at long thinks (deep()): it lost P1, P4 and X2 in the 30 s studies.
 pub static QS2: AtomicBool = AtomicBool::new(false);
 pub static QS_BLEND: AtomicBool = AtomicBool::new(false);
 /// Stronger singular extensions (Stockfish): from depth AGGRO_SE2_DEPTH (6), s_beta =
@@ -2770,7 +2771,7 @@ impl Searcher {
                 alpha = best_score;
             }
         }
-        let qs2 = QS2.load(Ordering::Relaxed);
+        let qs2 = QS2.load(Ordering::Relaxed) && !deep();
         let tt_move = if qs2 { tt.and_then(|e| e.mv) } else { None };
 
         // generate moves
