@@ -122,7 +122,7 @@ To change the personality, edit `AGGRESSION` or `KING_CLAMP` in `src/eval.rs`, o
    ```
 3. Find the binary at `target/release/aggro_chess.exe` (Windows) or `target/release/aggro_chess` (Linux/macOS). The opening book and both networks are built in; `ph-gambitbook.bin` next to it is optional.
 
-`cargo test --release` runs the test suite. `aggro_chess bench` prints a node count that is the same for every correct build of a version (170599 for v4.6.1 and v4.7.0), and the speed of your machine.
+`cargo test --release` runs the test suite. `aggro_chess bench` prints a node count that is the same for every correct build of a version, and the speed of your machine: 170599 for v4.6.1 and v4.7.0; 213544 with the defaults switched on in the v4.7.0 follow-up (finer LMR, node-share time management, the king-bucket net outside long thinks), and 170599 again with `AGGRO_FLMR=0 AGGRO_TM_NODES=0 AGGRO_KB4=0`.
 
 ### Retraining the network
 
@@ -136,6 +136,7 @@ To change the personality, edit `AGGRESSION` or `KING_CLAMP` in `src/eval.rs`, o
    ./target/release/aggro_trainer train ../aggro.nnue 30 0.001 0.3 ../data/run1_0.bin ../data/run1_1.bin
    ```
    Put an existing `.nnue` file among the inputs to carry on from it instead of starting fresh.
+   With `KB=4` the trainer writes a net with 4 king buckets (the `AGN2` format, as `aggro-kb4.nnue`); given a 1-bucket `.nnue` it starts every bucket from that net's weights.
 3. Rebuild the engine. If the new network's scores come out on a different scale, adjust `OUT_SCALE` in `src/nnue.rs` (`aggro_chess evalcmp <data file>` prints classical and network evaluations side by side).
 
 ---

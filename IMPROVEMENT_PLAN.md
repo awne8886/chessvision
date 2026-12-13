@@ -42,6 +42,14 @@ Where the Elo is, roughly in order of size and of the work needed:
 | 7 | WDL model → draw-aware contempt and a "sharpness" term for the sacrifice bonus | Lc0 | style, not Elo | days | this one *adds* style |
 | 8 | Smarter Tal's look: give time to the sacrifices whose lines keep getting better (successive halving), not equal shares | Lc0's search allocation | puzzles/long TC | days | adds style |
 
+**v4.7.0 follow-up (§7, "v4.7.0 work order: results").** Items 1, 4, 5, 7 and 8 were built
+and measured against the style gates:
+- Now on by default: finer LMR with ttPv and node-share time management (both outside
+  long thinks), and a 4-king-bucket net outside long thinks. Together they score
+  +32 Elo at 5+0.05, with the sacrifice in 99% of games.
+- Stay off: singular-extension and ProbCut changes, the qsearch changes, kept histories,
+  the score-trend time management, successive halving and the sharpness-scaled bonus.
+
 ## 1. Where the engine stands (measured on this machine: Xeon 2.3 GHz, 4 vCPU, AVX2/AVX-512)
 
 * **Speed.** About 0.96 M nodes/s on one thread in a middlegame (`go movetime 8000`,
@@ -324,6 +332,244 @@ Fixed in `search.rs` (mate-distance pruning returns `alpha.min(MATE - ply - 1)`,
 that stays in range). Test: `a_window_beyond_mate_gets_a_score_in_range` fails without the
 fix. `bench` is unchanged (170599). It only affected positions where the engine was being
 mated, so the effect on play is small; the effect on GUIs that parse the score was real.
+
+### v4.7.0 work order: results
+
+Branch `claude/beautiful-mayer-cgs5fr`, started from `claude/clever-cray-ureupy` at `c6124d2`.
+Every feature has its own `AGGRO_*` switch, read in `init_experiments()`. With every switch
+off, `bench` stays 170599 at every commit. The defaults flipped in separate commits
+(FLMR, TM_NODES, KB4) take it to 213544. With `AGGRO_FLMR=0 AGGRO_TM_NODES=0 AGGRO_KB4=0`
+it is 170599 again. `cargo test --release` passes at every commit.
+
+**How it was measured**
+
+- **Matches.** `tools/match.py` plays one binary against itself, with the feature on for
+  side A only.
+  - 1 thread per engine and 500 balanced openings, each played from both sides.
+    `tools/openings.epd` has 4–8 random plies and |score| ≤ 60 cp at depth 10.
+  - The 95% interval is pentanomial (from pairs).
+  - Games with a sacrifice, sacrifices per game and score when it sacrificed (new in
+    match.py) compare side A against side B of the same match.
+  - Once FLMR passed, it was on for both sides of every later match.
+  - A self-match of the base binary gave −14.6 Elo (95%: −36 to +6) over 1000 games;
+    that is the noise to read the tables against.
+  - That self-match also scored 47.9% vs 52.0% when it sacrificed. Differences of a few
+    points in that column are noise.
+- **Studies.** `tests/famous.epd` + `puzzles.epd` + `puzzles_extra.epd`, 30 s per position,
+  1 thread, no Polyglot book (`epd_run.py --nobook`), 4 runs each.
+- **Machine.** 4 vCPU Xeon. Three cores played the main match. The fourth ran the studies or
+  a second match at concurrency 1. Datagen ran throughout at nice 10.
+
+**Study control.** The first baseline runs (`c6124d2`, 78/92) were made beside other baseline
+jobs, at a different load from the later runs. Run alone, the same binary solves P4 and X1
+3/3. The comparable control is the dev binary with every switch off, run under the same
+load as the feature runs: **85/92**. Its only misses were P1b 3/4, X1 2/4 and X4 0/4. Every
+decision below holds against either control.
+
+P4 and X2 depend on load. Under full load (a match on three cores, datagen, a fourth
+process) both the final binary and a build from before this round's net and time changes
+missed them in most runs. With the machine otherwise idle, the two binaries ran side by
+side, 4 runs each, and both scored 83/92 with famous.epd 48/48 and P4 4/4. The final
+binary scored P1b 3/4 and X2 2/4; the older build 4/4 and 1/4. Study counts within a
+run or two of each other are noise, and only a same-load control can say otherwise.
+
+| Task | Switch | 5+0.05 | 20+0.2 / 60+0.6 | Games with a sacrifice (A vs B) | Sacrifices per game | Score when it sacrificed | Studies, 4 runs (control 85/92) | Verdict |
+|---|---|---|---|---|---|---|---|---|
+| C | `AGGRO_FLMR` | **+20.2 (+5 to +35)**, 2000 | 20+0.2: **+21.5 (−6 to +49)**, 600 | 1992 vs 1991; 597 vs 598 | 2.58 vs 2.61; 2.41 vs 2.47 | 52.9% vs 47.1% | ungated: P1 0/3, X1 0/3 → `!deep()` | **passed: on by default** (`a449ad1`) |
+| F | `AGGRO_QS2` | +6.6 (−8 to +21), 2000 | – | 1986 vs 1993 | 2.60 vs 2.58 | 51.1% vs 49.1% | 76/92: P1, P4, X2 0/4 → `!deep()` | failed (lower bound < −5): off |
+| F | `AGGRO_QSBLEND` | +4.7 (−10 to +20), 2000 | – | 1992 vs 1986 | 2.58 vs 2.59 | 50.7% vs 49.3% | 79/92: P4, X1 0/4 → `!deep()` | failed (lower bound < −5): off |
+| D | `AGGRO_SE2` | −36.0 (−63 to −9), 600 (early stop) | – | 598 vs 597 | 2.60 vs 2.47 | 45.0% vs 55.2% | 76/92: P1, P4, X1 0/4 → `!deep()` | failed: off |
+| E | `AGGRO_PROBCUT` | +1.4 (−13 to +16), 2000 | – | 1988 vs 1990 | 2.63 vs 2.56 | 50.1% vs 49.8% | 66/92: **Greek gift (F8) 2/4**, P1, P4, X1, X2, X3 0/4 → `!deep()` | failed: off |
+| G | `AGGRO_KEEPHIST` (÷2) | **+18.6 (+4 to +33)**, 2000 | 20+0.2: −9.3 (−36 to +17), 600 | 1986 vs 1990; 597 vs 596 | 2.56 vs 2.61; 2.48 vs 2.48 | 52.7% vs 47.4% | 88/92 | failed at 20+0.2 (Elo < −5): off |
+| G | `AGGRO_KEEPHIST_DIV=4` vs ÷2 | −0.7 (−21 to +19), 1000 | – | 996 vs 995 | 2.57 vs 2.61 | 50.0% vs 49.9% | – | no difference: measured only |
+| G | `AGGRO_KEEPHIST_DIV=8` vs ÷2 | −5.9 (−26 to +14), 1000 | – | 993 vs 996 | 2.56 vs 2.59 | 49.2% vs 50.8% | – | no better: measured only |
+| G | `AGGRO_KEEPHIST_HELPERS` vs main thread only, Threads 2 | −1.2 (−39 to +37), 300 | – | 298 vs 298 | 2.59 vs 2.70 | 49.8% vs 50.0% | – | no difference seen: measured only |
+| H | `AGGRO_TM_NODES` | **+14.3 (−0 to +29)**, 2000 | 20+0.2: −2.9 (−29 to +23), 600 | 1984 vs 1989; 594 vs 595 | 2.57 vs 2.57; 2.52 vs 2.48 | 52.2% vs 48.0% | n/a: no clock in the studies | **passed: on by default outside long thinks** (`a256e52`, `4f7dfe7`) |
+| H | `AGGRO_TM_TREND` | +7.3 (−7 to +22), 2000 | – | 1989 vs 1992 | 2.56 vs 2.60 | 50.9% vs 48.8% | n/a: no clock in the studies | failed (lower bound < −5): off |
+| B | `AGGRO_HALVING` | inactive (the look runs only at long thinks) | 60+0.6: −20.0 (−53 to +13), 400 | 393 vs 397 | 2.34 vs 2.21 | 46.7% vs 53.0% | **87/92**, every position ≥ control | failed (fewer games with a sacrifice; worse score when it sacrificed): off |
+| A | `AGGRO_SHARP` | +9.4 (−12 to +31), 1000 | – (off at long thinks) | 998 vs 998 | **2.49 vs 2.59** | 51.4% vs 48.6% | 37/46 in 2 runs: P2 0/2, P3 1/2, F10 1/2 → `!deep()` | failed (sacrifices per game −0.10 > −0.05): off |
+| I | 4 king buckets, 0.94M positions (`AGGRO_NET`) | −15.3 (−36 to +6), 1000 | – | 994 vs 997 | 2.59 vs 2.57 | 47.8% vs 52.1% | – | not shipped |
+| I | 4 king buckets, 3.4M positions (`AGGRO_KB4`) | **+19.0 (+5 to +33)**, 2000 | 20+0.2: **+34.3 (+7 to +62)**, 600 | 1995 vs 1987; 598 vs 600 | 2.58 vs 2.61; 2.38 vs 2.46 | 52.6% vs 47.3% | everywhere: 66/92, **famous 44/48** (Weird Check F10/P6 0/4), X1, X2 0/4 → `!deep()` | **passed: on by default outside long thinks** (`5814780`, `e6bb2dd`) |
+| I | 1 bucket, same 3.4M (control) | +23.8 (−3 to +51), 600 | – | 598 vs 598 | 2.58 vs 2.65 | 53.3% vs 46.7% | – | measured only |
+| I | 4 buckets vs 1 bucket, same data | +19.1 (−8 to +47), 600 | – | 597 vs 597 | 2.54 vs 2.63 | 52.8% vs 47.3% | – | measured only |
+| all | New defaults (FLMR, TM_NODES, KB4) vs all three off | **+31.7 (+11 to +53)**, 1000 | – | 994 vs 991 | 2.56 vs 2.68 | 54.5% vs 45.2% | idle, side by side with a pre-change build (`4717fc6`): 83/92 vs 83/92, famous 48/48 both | combined check |
+
+The new defaults together keep the sacrifice in almost every game (994 vs 991). They make
+0.12 fewer sacrifices per game, inside the −0.15 margin for strength features but a real
+decrease, and they score 54.5% in the games where they sacrificed against 45.2%. In short,
+they sacrifice slightly less often and win more of the sacrifices they make. Watch this
+number in the next round.
+
+Elo is side A against side B, with the 95% interval and the number of games. Where a row
+gives two numbers per cell, the first is at 5+0.05 and the second at the longer time
+control. "`!deep()`" means the study runs (made with the feature on everywhere) regressed,
+so the feature is now off at long thinks (rule 6). Since then, the studies are those of the
+control by construction.
+
+**Notes per task**
+
+- **C, FLMR** (`b330e86`, gate `ae9671e`, on by default in `a449ad1`).
+  - Reductions are kept in 1/1024 ply and moved by statScore:
+    2 × main history + two continuation histories, or capture history for captures.
+  - Only the positive part of capture history is used for captures into the king zone, so
+    a sacrifice there is never reduced more.
+  - Nodes that were once on a principal variation get a ply less reduction; the ttPv flag
+    is bit 15 of the TT data word.
+  - Ungated, it lost P1 and X1 in all three 30 s runs, so it is off at long thinks.
+  - It cleared every gate: +20 and +21 Elo, the sacrifice rate unchanged, and a better
+    score in the games where it sacrificed.
+- **F, QS2 and QSBLEND** (`647df2c`).
+  - QS2: TT move first, captures by MVV plus capture history, futility (static eval + 200)
+    that spares captures giving check, and SEE < 0 captures into the enemy king zone kept at
+    the first qsearch ply, like the quiet checks.
+  - QSBLEND returns (stand pat + beta) / 2 on a stand-pat fail high.
+  - Both looked useful early (QS2 +39 after 320 games) and settled at +5 to +7, short of
+    the −5 lower bound.
+- **D, SE2** (`7d3b211`).
+  - Double and triple extensions with a per-path cap, plus negative extensions.
+  - Clearly worse at 5+0.05 (−36). Not investigated or tuned further. Extensions from
+    depth 6 at this time control are one suspect.
+- **E, ProbCut** (`2429d17`).
+  - Never at plies with a sacrifice bonus, in stalemate-box or zugzwang nodes, in check, or
+    when the TT fails low.
+  - Even so, it cut the Greek gift line in 2 of 4 long thinks: famous.epd fell to 46/48.
+    Elo-neutral at 5+0.05.
+- **G, kept histories** (`0faf50f` for the variants).
+  - +18.6 at 5+0.05 but −9.3 at 20+0.2, which fails the "≥ −5" rule. It stays off; the
+    interval at 20+0.2 (−36 to +17) cannot tell whether it really loses there.
+  - Divisors 4 and 8 and helper copies were measured against ÷2 and are no better.
+  - Rule 3: the histories have always been updated at plies 0–4 inside the
+    sacrifice-shifted windows. That is pre-existing behaviour, not changed here. Kept
+    histories would carry those updates from move to move, which is one more reason to
+    leave it off until it shows a gain at the longer time control.
+- **H, time management** (`f305608`).
+  - TM_NODES scales the soft limit by (1.6 − the share of the main thread's nodes spent on
+    the best root move), clamped to [0.5, 1.6], after depth 6.
+  - TM_TREND replaces the +30% rule with a factor from the trend of the objective score
+    (best score minus the root's sacrifice bonus), clamped to [0.8, 1.4].
+  - Until `4f7dfe7`, either switch also budgeted Tal's look from the full allotment. That
+    part is now `AGGRO_TM_LOOK`; see below.
+  - TM_NODES passed at both time controls and is on by default. TM_TREND was +7 at
+    5+0.05 with a lower bound of −7, so it stays off.
+  - The first default flip (`a256e52`) also turned on two things the matches never
+    exercised, because Tal's look runs only at long thinks and 5+0.05 and 20+0.2 have none:
+    - the look's budget from the full allotment, which also acted at fixed movetimes;
+    - node-share scaling at long clock thinks, which shrinks the look's share.
+
+    The first study run of that binary missed P4 and X2.
+  - Fixed in `4f7dfe7`:
+    - the look's budget is now its own switch, `AGGRO_TM_LOOK`, off and untested;
+    - TM_NODES acts only outside long thinks.
+
+    Long thinks are those of v4.7.0 again, and the final study runs below confirm it.
+  - No game in any match was lost on time.
+- **B, successive halving** (`1cfb889`).
+  - The look's candidates get rounds of resumed iterative deepening, with a TT and a
+    Searcher per candidate. The hopeless are dropped (−900 at depth 12, as the existing
+    quick filter), then the better half is kept each round. The results go through the
+    unchanged acceptance rule.
+  - In the studies it was the best configuration: 87/92 against the control's 85/92, with
+    X1 at 3/4 against 2/4.
+  - In games at 60+0.6 it found the sacrifice in 4 fewer games (393 vs 397). It made more
+    sacrifices per game (2.34 vs 2.21) but scored worse in the games where it sacrificed
+    (46.7% vs 53.0%). Possibly the extra depth confirms sacrifices that do not work; not investigated.
+  - The style gate (games with a sacrifice ≥ baseline) is not met, so it stays off.
+  - It is only active with two or more candidates. That happens in a minority of moves;
+    the studies have at most two.
+- **A, sharpness** (`36722eb`, calibrated in `20e6852`).
+  - `src/wdl.rs` is the win-rate model, fitted by `tools/fit_wdl.py` on the self-play
+    records.
+  - The factor is f = clamp(1 + k (raw − median), 0.6, 1.3), with raw =
+    0.6 (1 − P(draw)) + 0.4 (king pressure, checks, open files).
+  - It is calibrated so that f has median 1.0 (mean 1.005) over the 5213 sacrifices of the
+    1000-game baseline match (`tools/sharp_calib.py`). `AGGRO_LOOKDBG` prints f at depth 10.
+  - It failed on style: it lowers the bonus where the draw probability is high, and that
+    removes about 0.1 sacrifices per game.
+  - In the studies it does harm in two ways:
+    - **Topalov–Shirov 47…Bh3:** in an ending P(draw) is high, so f falls to 0.6 and the
+      bonus from 75 to 45. Lost 2 of 2.
+    - **P3 and P6:** decoy sacrifices get a larger f than the right one (P3: Qf6+ 0.89,
+      Rxh7 and Qxf7 1.08).
+  - The draw probability says how likely a draw is, not how sharp the position is. A
+    better raw sharpness would need the spread of outcomes after the sacrifice, not before
+    it.
+- **I, king-bucket NNUE** (code `12d3acb`, `b13c7db`; net `5814780`, on in `e6bb2dd`).
+  - The code is done:
+    - 4 king buckets with horizontal mirroring and a Finny table, in the new `AGN2` file
+      format. The old `AGNN` format still loads unchanged.
+    - Trainer support (`KB=4`) with a warm start that copies the one-bucket weights into
+      every bucket.
+    - Tests that incremental updates match a full refresh.
+  - Datagen ran from the first day, with the personality off: 3.4M positions at 5000 nodes
+    per move, on about one core at nice 10.
+  - The net (`aggro-kb4.nnue`) is warm-started from `aggro.nnue` and trained 10 epochs at
+    lr 5e-4, with 30% weight on game results.
+  - Validation loss on held-out positions:
+
+    | Net | 0.94M positions | 3.4M positions |
+    |---|---|---|
+    | current net | 0.01141 | 0.01129 |
+    | 1 bucket, fine-tuned on the same data | 0.00890 | 0.00868 |
+    | 4 buckets | 0.00844 | 0.00790 |
+
+  - The output scale did not move (slope 0.98–0.99 against the current net on 2000
+    positions), so `OUT_SCALE` stays at 67.
+  - The 0.94M net lost −15 Elo in games. The 3.4M net gains +19 at 5+0.05 and +34 at
+    20+0.2.
+  - Most of the gain is the new data. A one-bucket net fine-tuned on the same positions
+    gets +24 (600 games). Head to head the buckets add +19 (95%: −8 to +47).
+  - With the new net everywhere, the studies lost the Weird Check (F10 = P6, 0/4), so
+    famous.epd fell to 44/48. X1 and X2 also went 0/4.
+  - So the new net is used only outside long thinks (`nnue::FAST_NET`, fixed for a whole
+    search), and long thinks keep `aggro.nnue`. Rule 6 asks for that gate, and it keeps the
+    studies those of the control.
+  - Two nets now play one game: when a long think and a short one alternate, hash entries
+    from the other net are reused. Their scales agree to within 1–2%. The match results
+    above include this.
+  - Next:
+    - The 4-bucket net should be retrained on far more data: tens of millions of positions,
+      not 3.4M.
+    - Its loss of the Weird Check should be looked at before it replaces `aggro.nnue` at
+      long thinks.
+    - That is beyond this round's compute (rule 7).
+
+**Rule deviations and other notes**
+
+- `tools/match.py` stops early once at least N pairs are in and the upper bound of the 95%
+  interval is below 0 (`--stop-fail`). Only SE2 stopped that way, at 600 games.
+- Two matches were stopped by hand once their verdict was settled:
+  - SHARP at 1000 games (the style gate fails on sacrifices per game);
+  - KEEPHIST_HELPERS at 300 games (a measurement only).
+- The SHARP studies stopped after 2 runs: P2 0/2 against 4/4 already decided them.
+- `tools/match.py --threads` was added to measure helper copies (Threads 2).
+- HALVING had no 5+0.05 match. Tal's look runs only at long thinks (deep mode), so at that
+  time control the two sides are the same program.
+- Studies run without the Polyglot book (`--nobook`). Otherwise F2 is decided by the
+  book's random pick, not by the search.
+- HALVING drops hopeless candidates at the existing −900 quick filter, not the −300 the
+  work order suggested, to stay consistent with the look's existing give-up rule.
+- QS2 keeps SEE < 0 captures into the king zone only at the first qsearch ply, like the
+  quiet checks, so the extra captures stay bounded.
+- The change that alternates colours pair by pair in `match.py` went into the SHARP commit
+  (`36722eb`) by mistake. It is a tools change and does not affect the engine.
+- `time_check.py` (`--warm`) on an idle machine: the queues were drained and datagen paused.
+  The baseline already overruns:
+  - `go wtime 60` (no time left) by 1–7 ms at every position, the same for every
+    configuration;
+  - at 4 threads, `movetime 6000` by +108 ms (worse) and +55 ms (rescue), and the rescue
+    look's hard limit by +2 ms.
+
+  The features only show the same kinds of overrun, at 4 threads:
+  - TM_NODES: +3 ms on a movetime, which it does not touch;
+  - HALVING: +48 ms on the rescue movetime;
+  - KB4: +97 ms over the rescue look's hard limit, with 31 s on the clock.
+
+  At 1 thread nothing goes over except `wtime 60`. The earlier runs under full load showed
+  overruns of up to +157 ms for the baseline too. No match game was lost on time.
+- Container restarts killed running jobs twice. Matches resume from their logs
+  (`match.py --resume`), keeping complete pairs only.
+- The bench rule (170599 with every switch off) cannot see changes at long thinks, because
+  `bench` runs in short-think mode.
 
 ## 8. Suggested order
 
