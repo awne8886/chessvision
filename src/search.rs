@@ -1304,6 +1304,7 @@ pub fn init_experiments() {
     KEEP_HIST_HELPERS.store(on("AGGRO_KEEPHIST_HELPERS"), Ordering::Relaxed);
     TM_TREND.store(on("AGGRO_TM_TREND"), Ordering::Relaxed);
     HALVING.store(on("AGGRO_HALVING"), Ordering::Relaxed);
+    nnue::KB4_ON.store(on("AGGRO_KB4"), Ordering::Relaxed);
     SHARP.store(on("AGGRO_SHARP"), Ordering::Relaxed);
     num("AGGRO_SHARP_MED", &SHARP_MED);
     num("AGGRO_SHARP_K", &SHARP_K);
@@ -3529,6 +3530,7 @@ fn search_position_inner(
         None => limits.depth.is_none() && limits.nodes.is_none(),
     };
     DEEP.store(deep_mode, Ordering::Relaxed);
+    nnue::FAST_NET.store(nnue::KB4_ON.load(Ordering::Relaxed) && !deep_mode, Ordering::Relaxed);
     TAL_MODE.store(false, Ordering::Relaxed);
 
     let max_depth = limits.depth.unwrap_or(MAX_PLY as i32 - 8).clamp(1, MAX_PLY as i32 - 8);

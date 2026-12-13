@@ -163,6 +163,8 @@ fn bench() {
     ];
     let depth: i32 = std::env::args().nth(2).and_then(|d| d.parse().ok()).unwrap_or(11);
     search::NUM_THREADS.store(1, Ordering::Relaxed);
+    // bench is a short think: the king-bucket net when AGGRO_KB4 is on, as in a search
+    nnue::FAST_NET.store(nnue::KB4_ON.load(Ordering::Relaxed), Ordering::Relaxed);
     let start = std::time::Instant::now();
     let mut total = 0u64;
     for fen in fens {

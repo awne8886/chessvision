@@ -214,8 +214,32 @@ fn refresh_persp(n: &Net, out: &mut [i16; H], persp: usize, board: &Board) {
     }
 }
 
+/// The v4.7.0 king-bucket net: 4 king buckets with horizontal mirroring (AGN2 format),
+/// warm-started from the main net and trained on 3.4M self-play positions (personality off).
+/// Used only outside long thinks, and only with AGGRO_KB4=1 (off by default): at long thinks
+/// it lost the Weird Check (F10/P6) and X2 in the 30 s studies, so long thinks keep the
+/// main net. AGGRO_KB4NET=<file> replaces it.
+static KB4_BYTES: &[u8] = include_bytes!("../aggro-kb4.nnue");
+static KB4_NET: OnceLock<Net> = OnceLock::new();
+/// The AGGRO_KB4 switch.
+pub static KB4_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set by the search at its start: the king-bucket net for this search (KB4_ON and not a
+/// long think). Constant during a search, so every accumulator of a search uses one net.
+pub static FAST_NET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[inline]
+fn kb4_net() -> &'static Net {
+    KB4_NET.get_or_init(|| match std::env::var("AGGRO_KB4NET") {
+        Ok(f) => parse(&std::fs::read(f).expect("AGGRO_KB4NET file")),
+        Err(_) => parse(KB4_BYTES),
+    })
+}
+
 #[inline]
 pub fn net() -> &'static Net {
+    if FAST_NET.load(std::sync::atomic::Ordering::Relaxed) {
+        return kb4_net();
+    }
     NET.get_or_init(|| match std::env::var("AGGRO_NET") {
         Ok(f) => parse(&std::fs::read(f).expect("AGGRO_NET file")),
         Err(_) => parse(NET_BYTES),
