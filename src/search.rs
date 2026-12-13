@@ -1256,7 +1256,8 @@ pub static PROBCUT_MARGIN: AtomicI32 = AtomicI32::new(200);
 /// the last three iterations (more time when it falls, less when it rises). With either on,
 /// Tal's look takes its share from the full allotment, not from the time the main search
 /// happened to use. Clock games only: movetime, nodes and depth are left alone.
-pub static TM_NODES: AtomicBool = AtomicBool::new(false);
+/// TM_NODES is on by default (it passed the gates in v4.7.0); AGGRO_TM_NODES=0 turns it off.
+pub static TM_NODES: AtomicBool = AtomicBool::new(true);
 pub static TM_TREND: AtomicBool = AtomicBool::new(false);
 /// Tal's look by successive halving instead of equal shares (see `halving_look`).
 /// Off by default: AGGRO_HALVING=1.
@@ -1299,7 +1300,7 @@ pub fn init_experiments() {
     num("AGGRO_FLMR_OFF", &FLMR_OFF);
     SE2.store(on("AGGRO_SE2"), Ordering::Relaxed);
     PROBCUT.store(on("AGGRO_PROBCUT"), Ordering::Relaxed);
-    TM_NODES.store(on("AGGRO_TM_NODES"), Ordering::Relaxed);
+    TM_NODES.store(on_by_default("AGGRO_TM_NODES"), Ordering::Relaxed);
     num("AGGRO_KEEPHIST_DIV", &KEEP_HIST_DIV);
     KEEP_HIST_HELPERS.store(on("AGGRO_KEEPHIST_HELPERS"), Ordering::Relaxed);
     TM_TREND.store(on("AGGRO_TM_TREND"), Ordering::Relaxed);
