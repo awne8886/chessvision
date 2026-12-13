@@ -1305,7 +1305,7 @@ pub fn init_experiments() {
     KEEP_HIST_HELPERS.store(on("AGGRO_KEEPHIST_HELPERS"), Ordering::Relaxed);
     TM_TREND.store(on("AGGRO_TM_TREND"), Ordering::Relaxed);
     HALVING.store(on("AGGRO_HALVING"), Ordering::Relaxed);
-    nnue::KB4_ON.store(on("AGGRO_KB4"), Ordering::Relaxed);
+    nnue::KB4_ON.store(on_by_default("AGGRO_KB4"), Ordering::Relaxed);
     SHARP.store(on("AGGRO_SHARP"), Ordering::Relaxed);
     num("AGGRO_SHARP_MED", &SHARP_MED);
     num("AGGRO_SHARP_K", &SHARP_K);
