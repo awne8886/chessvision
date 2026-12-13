@@ -1253,12 +1253,16 @@ pub static PROBCUT_MARGIN: AtomicI32 = AtomicI32::new(200);
 /// Time management: AGGRO_TM_NODES=1 scales the soft limit by (1.6 - the share of the
 /// main thread's nodes spent on the best root move), clamped to [0.5, 1.6]; AGGRO_TM_TREND=1
 /// replaces the +30% on a falling score with a factor from the objective score's trend over
-/// the last three iterations (more time when it falls, less when it rises). With either on,
-/// Tal's look takes its share from the full allotment, not from the time the main search
-/// happened to use. Clock games only: movetime, nodes and depth are left alone.
-/// TM_NODES is on by default (it passed the gates in v4.7.0); AGGRO_TM_NODES=0 turns it off.
+/// the last three iterations (more time when it falls, less when it rises). Clock games
+/// only: movetime, nodes and depth are left alone. AGGRO_TM_LOOK=1 (off by default; it was
+/// part of both switches until v4.7.0's default flip, untested because Tal's look does not
+/// run at the match time controls): Tal's look takes its share from the full allotment, not
+/// from the time the main search happened to use, at fixed movetimes too.
+/// TM_NODES is on by default outside long thinks (it passed the gates in v4.7.0 at 5+0.05
+/// and 20+0.2, where there are none); AGGRO_TM_NODES=0 turns it off.
 pub static TM_NODES: AtomicBool = AtomicBool::new(true);
 pub static TM_TREND: AtomicBool = AtomicBool::new(false);
+pub static TM_LOOK: AtomicBool = AtomicBool::new(false);
 /// Tal's look by successive halving instead of equal shares (see `halving_look`).
 /// Off by default: AGGRO_HALVING=1.
 pub static HALVING: AtomicBool = AtomicBool::new(false);
@@ -1301,6 +1305,7 @@ pub fn init_experiments() {
     SE2.store(on("AGGRO_SE2"), Ordering::Relaxed);
     PROBCUT.store(on("AGGRO_PROBCUT"), Ordering::Relaxed);
     TM_NODES.store(on_by_default("AGGRO_TM_NODES"), Ordering::Relaxed);
+    TM_LOOK.store(on("AGGRO_TM_LOOK"), Ordering::Relaxed);
     num("AGGRO_KEEPHIST_DIV", &KEEP_HIST_DIV);
     KEEP_HIST_HELPERS.store(on("AGGRO_KEEPHIST_HELPERS"), Ordering::Relaxed);
     TM_TREND.store(on("AGGRO_TM_TREND"), Ordering::Relaxed);
@@ -3779,7 +3784,9 @@ fn search_position_inner(
             } else if depth > 4 && best_score < prev_score - 30 {
                 factor *= 1.3;
             }
-            if tm_nodes && clock_game && depth > 6 {
+            // not at long thinks: there the look's share depends on the time the main search
+            // used, and the matches that passed TM_NODES had no long thinks
+            if tm_nodes && clock_game && !deep() && depth > 6 {
                 if let Some(bm) = best_move {
                     let bn = s.root_nodes[bm.from as usize * 64 + bm.to as usize] as f64;
                     let frac = bn / s.nodes.max(1) as f64;
@@ -3947,7 +3954,7 @@ fn search_position_inner(
         let pct = look_pct as u32;
         // the sacrifices' share: what the main search kept back for them
         let mut sac_budget = if tal_cands.is_empty() { Duration::ZERO } else { used * pct / (100 - pct) };
-        if (tm_nodes || tm_trend) && !tal_cands.is_empty() {
+        if TM_LOOK.load(Ordering::Relaxed) && !tal_cands.is_empty() {
             // a main search that stopped early must not starve the look: its share comes
             // from the full allotment (capped by the hard limit below)
             if let Some(fs) = full_soft {
